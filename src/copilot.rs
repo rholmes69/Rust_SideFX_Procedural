@@ -12,6 +12,7 @@ use std::collections::HashMap;
 pub const ACTIONS: &[&str] = &[
     "add_node",
     "set_params",
+    "set_expression",
     "connect",
     "disconnect",
     "delete",
@@ -56,6 +57,9 @@ pub struct Command {
     pub value: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Value>,
+    /// Expression for set_expression ("" removes it).
+    #[serde(default, alias = "expression", skip_serializing_if = "Option::is_none")]
+    pub expr: Option<String>,
     /// Anything else: small models often put parameters at the top level.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -129,7 +133,8 @@ pub fn command_schema() -> Value {
                         "params": {"type": "object"},
                         "display": {"type": "boolean"},
                         "value": {"type": "boolean"},
-                        "color": {"type": "string"}
+                        "color": {"type": "string"},
+                        "expr": {"type": "string"}
                     },
                     "required": ["action"]
                 }
@@ -179,6 +184,10 @@ Each command is an object with "action" plus only the fields it needs:
   (only the ones that differ from the defaults), inputs (names of existing or earlier-added nodes,
   in input order), display (true on the final node of the network).
 - set_params: target (node name), params (only the ones to change).
+- set_expression: target, name = a number parameter or one component ("radius", "size.y"),
+  expr = math with + - * / ^ % ( ), comparisons and c ? a : b, sin cos sqrt abs min max clamp
+  lerp fit rand noise, $F (frame) and $T (seconds) for animation, ch("../node/param") to read
+  another node's parameter. expr "" removes the expression.
 - connect: from (upstream node), target (downstream node), slot (input number, 0 = first).
 - disconnect: target, slot.   delete: target.   rename: target, name.
 - display: target (show it in the viewport).   bypass: target, value (true/false).
@@ -246,6 +255,7 @@ pub fn system_prompt_compact(scene: &str) -> String {
         r##"You edit a ProcForge node network (procedural 3D). Y is up, metres, ground y=0; "center" is a shape's centre.
 Answer ONLY JSON: {{"reply":"short sentence","commands":[...]}}
 Actions: add_node(type,name,params,inputs[names],display) set_params(target,params) connect(from,target,slot)
+set_expression(target,name,expr: math, $F, ch("../node/param"))
 disconnect(target,slot) delete(target) rename(target,name) display(target) bypass(target,value)
 set_color(target,color) clear frame undo redo chat. target may be "display" or "last".
 Node types (in:inputs, then params):
@@ -793,6 +803,37 @@ pub fn apply(g: &mut Graph, b: &mut Batch, c: &Command) -> Vec<LogLine> {
                 g.display = Some(id);
             }
         }
+        "set_expression" | "expression" | "set_expr" => {
+            let id = match need_target("set_expression") {
+                Ok(id) => id,
+                Err(e) => return vec![e],
+            };
+            let Some(key) = c.name.clone().or_else(|| c.extra.get("param").and_then(|v| v.as_str()).map(String::from)) else {
+                return vec![err("set_expression: which parameter? (name is missing)")];
+            };
+            let key = key.trim().to_string();
+            let src = c.expr.clone().unwrap_or_default();
+            let node_name = node_name(g, id);
+            if src.trim().is_empty() {
+                g.node_mut(id).unwrap().exprs.remove(&key);
+                b.touched.push(id);
+                return vec![ok(format!("removed the expression on {node_name}/{key}"))];
+            }
+            if let Err(e) = crate::expr::parse(&src) {
+                return vec![err(format!("set_expression {node_name}/{key}: {e}"))];
+            }
+            let before = g.node(id).unwrap().exprs.clone();
+            g.node_mut(id).unwrap().exprs.insert(key.clone(), src.trim().to_string());
+            // reject keys the node doesn't have, keeping the old expressions
+            if let Err(e) = g.effective_kind(id, 1.0, &std::cell::Cell::new(false)) {
+                if e.contains("no parameter") || e.contains("component") || e.contains("not a number") {
+                    g.node_mut(id).unwrap().exprs = before;
+                    return vec![err(format!("set_expression: {e}"))];
+                }
+            }
+            b.touched.push(id);
+            log.push(ok(format!("{node_name}/{key} = {}", src.trim())));
+        }
         "connect" | "wire" => {
             let to = match need_target("connect") {
                 Ok(id) => id,
@@ -950,6 +991,9 @@ pub fn scene_summary(g: &Graph, status: &dyn Fn(NodeId) -> Option<Result<String,
         s += &format!("{}: {} {}", n.name, n.kind.type_name(), params);
         if !ins.is_empty() {
             s += &format!(" <- [{}]", ins.join(", "));
+        }
+        if !n.exprs.is_empty() {
+            s += &format!(" exprs {}", serde_json::to_string(&n.exprs).unwrap_or_default());
         }
         if g.display == Some(n.id) {
             s += " [DISPLAY]";
@@ -1145,6 +1189,30 @@ mod tests {
         assert!(g.nodes.is_empty());
         assert_eq!(lvl(apply(&mut g, &mut b, &c(r#"{"action":"explode"}"#))), Level::Error);
         assert!(apply(&mut g, &mut b, &c(r#"{"action":"chat"}"#)).is_empty());
+    }
+
+    #[test]
+    fn set_expression_links_and_animates() {
+        let mut g = crate::examples::twisted_tower();
+        let mut b = Batch::default();
+        let c = |j: &str| -> Command { serde_json::from_str(j).unwrap() };
+        let log = apply(&mut g, &mut b, &c(r#"{"action":"set_expression","target":"twist1","name":"angle","expr":"$F * 4"}"#));
+        assert_eq!(log[0].level, Level::Ok, "{log:?}");
+        let log = apply(&mut g, &mut b, &c(r#"{"action":"set_expression","target":"box1","name":"size.y","expression":"ch(\"../twist1/angle\") / 100"}"#));
+        assert_eq!(log[0].level, Level::Ok, "{log:?}");
+        let mut cook = crate::graph::Cooker::default();
+        cook.frame = 50.0;
+        let geo = cook.cook(&g, g.display.unwrap()).unwrap();
+        let (mn, mx) = geo.bounds().unwrap();
+        // box height 50*4/100 = 2, plus the tower's 0.06 extrusion at top and bottom
+        assert!((mx.y - mn.y - 2.12).abs() < 1e-3, "got {}", mx.y - mn.y);
+        assert!(scene_summary(&g, &|_| None).contains(r#"exprs {"angle":"$F * 4"}"#));
+        // bad syntax and unknown parameters are refused; "" removes
+        assert_eq!(apply(&mut g, &mut b, &c(r#"{"action":"set_expression","target":"twist1","name":"angle","expr":"1 +"}"#))[0].level, Level::Error);
+        assert_eq!(apply(&mut g, &mut b, &c(r#"{"action":"set_expression","target":"twist1","name":"wobble","expr":"1"}"#))[0].level, Level::Error);
+        assert_eq!(g.find_by_name("twist1").unwrap().exprs.len(), 1);
+        apply(&mut g, &mut b, &c(r#"{"action":"set_expression","target":"twist1","name":"angle","expr":""}"#));
+        assert!(g.find_by_name("twist1").unwrap().exprs.is_empty());
     }
 
     #[test]

@@ -6,6 +6,7 @@ mod camera;
 mod copilot;
 mod document;
 mod examples;
+mod expr;
 mod geo;
 mod graph;
 mod io;

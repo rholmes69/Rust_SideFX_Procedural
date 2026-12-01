@@ -46,6 +46,8 @@ pub struct App {
 
     net: NetView,
     sheet: sheet::SheetState,
+    /// Copied parameter reference for Paste reference.
+    param_clip: Option<String>,
     /// Size of the network editor last frame.
     net_size: egui::Vec2,
     wire_from: Option<NodeId>,
@@ -88,6 +90,7 @@ impl App {
             frame_pending: true,
             net: NetView::default(),
             sheet: sheet::SheetState::default(),
+            param_clip: None,
             net_size: egui::vec2(500.0, 400.0),
             wire_from: None,
             tab_menu: None,

@@ -4,8 +4,9 @@
 use crate::geo::Geo;
 use crate::nodes::{self, Inputs, NodeKind};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Instant;
@@ -25,6 +26,79 @@ pub struct Node {
     /// Colour override for the node box in the editor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<[u8; 3]>,
+    /// Parameter expressions by key ("radius", "size.y"); they override the stored value.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exprs: BTreeMap<String, String>,
+}
+
+/// Frames per second for `$T`.
+pub const FPS: f32 = 24.0;
+
+/// Splits "size.y" into ("size", Some(1)).
+pub fn split_key(key: &str) -> (&str, Option<usize>) {
+    match key.split_once('.') {
+        Some((f, c)) => (
+            f,
+            match c {
+                "x" | "r" | "0" => Some(0),
+                "y" | "g" | "1" => Some(1),
+                "z" | "b" | "2" => Some(2),
+                _ => None,
+            },
+        ),
+        None => (key, None),
+    }
+}
+
+/// Reads a numeric parameter ("radius", "size.y") from a node's JSON.
+pub fn read_param(v: &serde_json::Value, key: &str) -> Option<f32> {
+    let (f, c) = split_key(key);
+    let x = v.get(f)?;
+    let x = match (x.as_array(), c) {
+        (Some(a), Some(i)) => a.get(i)?,
+        (Some(a), None) => a.first()?,
+        (None, _) => x,
+    };
+    x.as_f64().map(|n| n as f32).or_else(|| x.as_bool().map(|b| b as u8 as f32))
+}
+
+/// Expression context for one node's parameters: $F, $T and ch() into the network.
+struct ParamCtx<'a> {
+    g: &'a Graph,
+    node: NodeId,
+    frame: f32,
+    depth: usize,
+    used_time: &'a Cell<bool>,
+}
+
+impl crate::expr::Ctx for ParamCtx<'_> {
+    fn var(&self, name: &str) -> Option<f32> {
+        match name {
+            "F" => {
+                self.used_time.set(true);
+                Some(self.frame)
+            }
+            "T" => {
+                self.used_time.set(true);
+                Some(self.frame / FPS)
+            }
+            "FPS" => Some(FPS),
+            _ => None,
+        }
+    }
+
+    fn ch(&self, path: &str) -> Result<f32, String> {
+        let p = path.trim().trim_start_matches("../");
+        let (node_name, key) = match p.rsplit_once('/') {
+            Some((n, k)) => (Some(n), k),
+            None => (None, p),
+        };
+        let target = match node_name {
+            None | Some(".") => self.node,
+            Some(n) => self.g.find_by_name(n).map(|x| x.id).ok_or_else(|| format!("ch(): no node called '{n}'"))?,
+        };
+        self.g.param_value(target, key, self.frame, self.depth + 1, self.used_time)
+    }
 }
 
 /// A sticky note in the network editor.
@@ -99,7 +173,7 @@ impl Graph {
     pub fn add(&mut self, kind: NodeKind, pos: [f32; 2]) -> NodeId {
         let id = self.alloc_id();
         let name = self.unique_name(&kind.type_name().to_ascii_lowercase());
-        let mut node = Node { id, name, kind, pos, inputs: Vec::new(), bypass: false, color: None };
+        let mut node = Node { id, name, kind, pos, inputs: Vec::new(), bypass: false, color: None, exprs: BTreeMap::new() };
         normalize_inputs(&mut node);
         self.nodes.push(node);
         if self.display.is_none() {
@@ -178,6 +252,50 @@ impl Graph {
             }
             normalize_inputs(n);
         }
+    }
+
+    /// The value of a parameter after its expression (if any) is evaluated.
+    pub fn param_value(&self, id: NodeId, key: &str, frame: f32, depth: usize, used_time: &Cell<bool>) -> Result<f32, String> {
+        if depth > 16 {
+            return Err("ch() references go round in a loop".into());
+        }
+        let n = self.node(id).ok_or("ch(): node not found")?;
+        if let Some(src) = n.exprs.get(key) {
+            let ctx = ParamCtx { g: self, node: id, frame, depth, used_time };
+            return crate::expr::eval_str(src, &ctx).map_err(|e| format!("{}/{key}: {e}", n.name));
+        }
+        let v = serde_json::to_value(&n.kind).map_err(|e| e.to_string())?;
+        read_param(&v, key).ok_or_else(|| format!("ch(): {} has no number parameter '{key}'", n.name))
+    }
+
+    /// The node's parameters with every expression evaluated.
+    pub fn effective_kind(&self, id: NodeId, frame: f32, used_time: &Cell<bool>) -> Result<NodeKind, String> {
+        let n = self.node(id).ok_or("node not found")?;
+        if n.exprs.is_empty() {
+            return Ok(n.kind.clone());
+        }
+        let mut v = serde_json::to_value(&n.kind).map_err(|e| e.to_string())?;
+        for (key, src) in &n.exprs {
+            let ctx = ParamCtx { g: self, node: id, frame, depth: 0, used_time };
+            let x = crate::expr::eval_str(src, &ctx).map_err(|e| format!("{key}: {e}"))?;
+            let (field, comp) = split_key(key);
+            let slot = v.get_mut(field).ok_or_else(|| format!("{} has no parameter '{field}'", n.kind.type_name()))?;
+            let target = match (slot.is_array(), comp) {
+                (true, Some(i)) => slot.get_mut(i).ok_or_else(|| format!("{key}: no such component"))?,
+                (true, None) => return Err(format!("{key}: pick a component, like {field}.x")),
+                (false, _) => slot,
+            };
+            *target = if target.is_u64() {
+                serde_json::json!(x.round().max(0.0) as u64)
+            } else if target.is_boolean() {
+                serde_json::json!(x != 0.0)
+            } else if target.is_number() {
+                serde_json::json!(x)
+            } else {
+                return Err(format!("{key} is not a number parameter"));
+            };
+        }
+        serde_json::from_value(v).map_err(|e| format!("bad parameters: {e}"))
     }
 
     /// Copies nodes; wires to nodes outside the set are dropped.
@@ -311,13 +429,20 @@ pub fn normalize_inputs(n: &mut Node) {
 pub type CookResult = Result<Arc<Geo>, String>;
 
 /// Evaluates nodes on demand and caches each node's last result.
-#[derive(Default)]
 pub struct Cooker {
     cache: HashMap<NodeId, (u64, CookResult)>,
     /// Milliseconds spent actually cooking (not cache hits) in the last call.
     pub last_ms: f32,
     /// How many nodes really cooked in the last call.
     pub last_cooked: usize,
+    /// Current frame for `$F` (time-dependent nodes re-cook when it changes).
+    pub frame: f32,
+}
+
+impl Default for Cooker {
+    fn default() -> Self {
+        Self { cache: HashMap::new(), last_ms: 0.0, last_cooked: 0, frame: 1.0 }
+    }
 }
 
 impl Cooker {
@@ -348,8 +473,23 @@ impl Cooker {
             return (0, Err("the network has a loop".into()));
         }
         let mut h = DefaultHasher::new();
-        serde_json::to_string(&node.kind).unwrap_or_default().hash(&mut h);
-        node.kind.hash_external(&mut h);
+        // parameters with their expressions evaluated: an expression change, a referenced
+        // parameter or the frame all show up here
+        let used_time = Cell::new(false);
+        let kind = match g.effective_kind(id, self.frame, &used_time) {
+            Ok(k) => k,
+            Err(e) => {
+                stack.remove(&id);
+                let r: CookResult = Err(e);
+                self.cache.insert(id, (0, r.clone()));
+                return (0, r);
+            }
+        };
+        serde_json::to_string(&kind).unwrap_or_default().hash(&mut h);
+        kind.hash_external(&mut h);
+        if used_time.get() || kind.uses_time() {
+            self.frame.to_bits().hash(&mut h);
+        }
         node.bypass.hash(&mut h);
         let mut inputs = Vec::with_capacity(node.inputs.len());
         let mut upstream_err = None;
@@ -389,7 +529,7 @@ impl Cooker {
         let r: CookResult = if node.bypass {
             Ok(inputs.first().cloned().flatten().unwrap_or_default())
         } else {
-            nodes::cook(&node.kind, &inputs).map(Arc::new)
+            nodes::cook_at(&kind, &inputs, self.frame).map(Arc::new)
         };
         self.last_ms += t0.elapsed().as_secs_f32() * 1000.0;
         self.last_cooked += 1;
@@ -554,6 +694,53 @@ mod tests {
         // older files without notes/boxes/colours still load
         let old = r#"{"format":"procforge-network","version":1,"graph":{"nodes":[],"display":null,"next_id":0}}"#;
         assert!(crate::document::from_json(old).unwrap().notes.is_empty());
+    }
+
+    #[test]
+    fn expressions_and_channel_references() {
+        let mut g = Graph::default();
+        let s = g.add(kind("Sphere"), [0.0, 0.0]);
+        let b = g.add(kind("Box"), [0.0, 0.0]);
+        g.display = Some(b);
+        // the box is as tall as the sphere is wide, and sits on the ground
+        g.node_mut(b).unwrap().exprs.insert("size.y".into(), "ch(\"../sphere1/radius\") * 2".into());
+        g.node_mut(b).unwrap().exprs.insert("center.y".into(), "ch(\"size.y\") / 2".into());
+        let mut c = Cooker::default();
+        let (_, mx) = c.cook(&g, b).unwrap().bounds().unwrap();
+        assert!((mx.y - 1.0).abs() < 1e-5, "sphere radius 0.5 -> height 1, got {}", mx.y);
+        // changing the referenced parameter recooks the box
+        if let NodeKind::Sphere { radius, .. } = &mut g.node_mut(s).unwrap().kind {
+            *radius = 2.0;
+        }
+        let (_, mx) = c.cook(&g, b).unwrap().bounds().unwrap();
+        assert!((mx.y - 4.0).abs() < 1e-4);
+        // integer parameters round; errors name the parameter
+        g.node_mut(b).unwrap().exprs.insert("divisions".into(), "2.6".into());
+        assert!(matches!(g.effective_kind(b, 1.0, &Cell::new(false)).unwrap(), NodeKind::Box { divisions: 3, .. }));
+        g.node_mut(b).unwrap().exprs.insert("divisions".into(), "ch(\"../nope/x\")".into());
+        assert!(c.cook(&g, b).unwrap_err().contains("no node called 'nope'"));
+        // a reference loop is caught instead of overflowing the stack
+        g.node_mut(b).unwrap().exprs.insert("divisions".into(), "ch(\"divisions\")".into());
+        assert!(c.cook(&g, b).unwrap_err().contains("loop"));
+    }
+
+    #[test]
+    fn time_dependent_nodes_recook_per_frame() {
+        let mut g = Graph::default();
+        let t = g.add(kind("Twist"), [0.0, 0.0]);
+        let b = g.add(kind("Box"), [0.0, 0.0]);
+        g.connect(b, t, 0).unwrap();
+        g.node_mut(t).unwrap().exprs.insert("angle".into(), "$F * 10".into());
+        let mut c = Cooker::default();
+        c.frame = 1.0;
+        c.cook(&g, t).unwrap();
+        c.frame = 2.0;
+        c.cook(&g, t).unwrap();
+        assert_eq!(c.last_cooked, 1, "only the twist depends on time");
+        c.cook(&g, t).unwrap();
+        assert_eq!(c.last_cooked, 0, "same frame is a cache hit");
+        let json = crate::document::to_json(&g);
+        assert_eq!(crate::document::from_json(&json).unwrap(), g, "expressions are saved");
     }
 
     #[test]

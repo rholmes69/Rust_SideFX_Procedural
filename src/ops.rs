@@ -278,6 +278,81 @@ pub fn attrib_randomize(g: &Geo, name: &str, vector: bool, min: Vec3, max: Vec3,
     Ok(out)
 }
 
+/// Per-point variables for PointExpression.
+struct PointCtx<'a> {
+    g: &'a Geo,
+    i: usize,
+    frame: f32,
+}
+
+impl crate::expr::Ctx for PointCtx<'_> {
+    fn var(&self, name: &str) -> Option<f32> {
+        let p = self.g.points[self.i];
+        Some(match name {
+            "PT" => self.i as f32,
+            "NPT" => self.g.points.len() as f32,
+            "TX" => p.x,
+            "TY" => p.y,
+            "TZ" => p.z,
+            "F" => self.frame,
+            "T" => self.frame / crate::graph::FPS,
+            _ => return None,
+        })
+    }
+
+    fn attr(&self, name: &str, comp: Option<usize>) -> Option<f32> {
+        if name == "P" {
+            return Some(self.g.points[self.i][comp.unwrap_or(0)]);
+        }
+        let a = self.g.attrs.get(name)?;
+        Some(match comp {
+            Some(c) => a.vec3(self.i)[c],
+            None => a.float(self.i),
+        })
+    }
+}
+
+/// Evaluates `expr` on every point and writes it to `target`: "P.y", "N.x", "pscale",
+/// or a new float attribute.
+pub fn point_expression(g: &Geo, target: &str, expr: &str, frame: f32) -> Result<Geo, String> {
+    let ast = crate::expr::parse(expr)?;
+    let (name, comp) = crate::graph::split_key(target.trim());
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(format!("'{target}' is not a valid target (try P.y or pscale)"));
+    }
+    let mut vals = Vec::with_capacity(g.points.len());
+    for i in 0..g.points.len() {
+        let v = crate::expr::eval(&ast, &PointCtx { g, i, frame }).map_err(|e| format!("point {i}: {e}"))?;
+        if !v.is_finite() {
+            return Err(format!("point {i}: the expression gave {v}"));
+        }
+        vals.push(v);
+    }
+    let mut out = g.clone();
+    if name == "P" {
+        let c = comp.ok_or("for P pick a component: P.x, P.y or P.z")?;
+        for (p, v) in out.points.iter_mut().zip(vals) {
+            p[c] = v;
+        }
+        return Ok(out);
+    }
+    let n = out.points.len();
+    match (out.attrs.get_mut(name), comp) {
+        (Some(AttrData::Vec3(a)), Some(c)) => a.iter_mut().zip(vals).for_each(|(p, v)| p[c] = v),
+        (Some(AttrData::Vec3(_)), None) => return Err(format!("{name} is a vector: pick a component like {name}.x")),
+        (Some(AttrData::Float(a)), _) => *a = vals,
+        (None, Some(c)) => {
+            let mut a = vec![Vec3::ZERO; n];
+            a.iter_mut().zip(vals).for_each(|(p, v)| p[c] = v);
+            out.attrs.insert(name.to_string(), AttrData::Vec3(a));
+        }
+        (None, None) => {
+            out.attrs.insert(name.to_string(), AttrData::Float(vals));
+        }
+    }
+    Ok(out)
+}
+
 /// Point normals (area weighted) into the `N` attribute.
 pub fn compute_normals(g: &Geo) -> Geo {
     let mut out = g.clone();
@@ -475,6 +550,26 @@ mod tests {
         // topology-changing ops start without attributes, and stay consistent
         assert!(subdivide(&n).attrs.is_empty());
         assert!(poly_extrude(&n, 0.1, 0.0, false).attrs_consistent());
+    }
+
+    #[test]
+    fn point_expressions() {
+        let g = make_grid(2.0, 2.0, Vec3::ZERO, 4, 4);
+        // a wave: y = sin(x * 3) * 0.5
+        let w = point_expression(&g, "P.y", "sin($TX * 3) * 0.5", 1.0).unwrap();
+        for p in &w.points {
+            assert!((p.y - (p.x * 3.0).sin() * 0.5).abs() < 1e-5);
+        }
+        // a new attribute from the point number, then read back with @
+        let a = point_expression(&g, "pscale", "$PT / $NPT", 1.0).unwrap();
+        assert_eq!(a.attrs["pscale"].float(5), 5.0 / 25.0);
+        let b = point_expression(&a, "pscale", "@pscale * 2 + $F", 3.0).unwrap();
+        assert!((b.attrs["pscale"].float(5) - (0.4 + 3.0)).abs() < 1e-6);
+        let v = point_expression(&g, "up.y", "1", 1.0).unwrap();
+        assert!(v.attrs["up"].is_vector() && v.attrs["up"].vec3(0) == Vec3::Y);
+        assert!(point_expression(&g, "P", "1", 1.0).unwrap_err().contains("component"));
+        assert!(point_expression(&g, "P.y", "@nope", 1.0).unwrap_err().contains("@nope"));
+        assert!(point_expression(&g, "P.y", "1 +", 1.0).is_err());
     }
 
     #[test]
