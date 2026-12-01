@@ -17,6 +17,9 @@ struct P<'a> {
     values: &'a serde_json::Value,
     keys: &'a mut BTreeMap<String, Vec<Key>>,
     frame: f32,
+    /// Promoted parameters of the subnet we're inside (None at the root).
+    promote: Option<&'a mut BTreeMap<String, f32>>,
+    action: &'a mut Option<super::subnet::SubnetAction>,
 }
 
 const KEY_COLOR: Color32 = Color32::from_rgb(235, 170, 70);
@@ -87,6 +90,20 @@ fn label_menu(ui: &mut Ui, p: &mut P, label: &str, keys: &[(String, &str)], curr
             } else if ui.button(format!("Add expression{suffix}")).clicked() {
                 p.exprs.insert(key.clone(), fmt_num(current[i]));
                 ui.close_menu();
+            }
+            if let Some(target) = p.promote.as_deref_mut() {
+                if !p.exprs.contains_key(key) && ui.button(format!("Promote to subnet{suffix}")).on_hover_text("Adds a parameter on the subnet and links this one to it").clicked() {
+                    let base = key.replace('.', "_");
+                    let mut name = base.clone();
+                    let mut n = 2;
+                    while target.contains_key(&name) {
+                        name = format!("{base}{n}");
+                        n += 1;
+                    }
+                    target.insert(name.clone(), read_param(p.values, key).unwrap_or(current[i]));
+                    p.exprs.insert(key.clone(), format!("ch(\"../{name}\")"));
+                    ui.close_menu();
+                }
             }
             if ui.button(format!("Copy reference{suffix}")).clicked() {
                 let r = format!("ch(\"../{}/{key}\")", p.node);
@@ -389,6 +406,56 @@ fn kind_ui(ui: &mut Ui, kind: &mut NodeKind, p: &mut P) {
             ui.label(RichText::new("$PT point number, $NPT count, $TX/$TY/$TZ position, @name attribute, $F frame").small().weak());
             ui.end_row();
         }
+        Subnet { asset, params, graph } => {
+            ui.label("Contents");
+            ui.label(format!("{} nodes", graph.nodes.len()));
+            ui.end_row();
+            ui.label("Asset");
+            ui.horizontal(|ui| {
+                match asset {
+                    Some(a) => {
+                        ui.label(RichText::new(a.as_str()).strong());
+                        if ui.small_button("Detach").on_hover_text("Stop following the library asset").clicked() {
+                            *p.action = Some(super::subnet::SubnetAction::Detach);
+                        }
+                    }
+                    None => {
+                        ui.label(RichText::new("none").weak());
+                    }
+                }
+            });
+            ui.end_row();
+            let mut remove = None;
+            for (name, v) in params.iter_mut() {
+                ui.label(name.as_str());
+                ui.horizontal(|ui| {
+                    ui.add(DragValue::new(v).speed(0.01).max_decimals(4));
+                    if ui.small_button("x").on_hover_text("Remove this promoted parameter").clicked() {
+                        remove = Some(name.clone());
+                    }
+                });
+                ui.end_row();
+            }
+            if let Some(n) = remove {
+                params.remove(&n);
+            }
+            if params.is_empty() {
+                ui.label("");
+                ui.label(RichText::new("Inside, right-click a parameter > Promote to subnet").small().weak());
+                ui.end_row();
+            }
+            ui.label("");
+            ui.horizontal(|ui| {
+                if ui.button("Go inside  (I)").clicked() {
+                    *p.action = Some(super::subnet::SubnetAction::Dive);
+                }
+                if ui.button(if asset.is_some() { "Save asset" } else { "Save as asset" }).on_hover_text("Save to your asset library; every instance updates").clicked() {
+                    *p.action = Some(super::subnet::SubnetAction::SaveAsset);
+                }
+            });
+            ui.end_row();
+        }
+        SubnetInput { index } => u32_row(ui, p, "index", "Subnet input", index, 0..=16),
         Reverse | Merge | Null | Normal => {
             ui.label(RichText::new("No parameters").weak());
             ui.end_row();
@@ -489,6 +556,7 @@ impl App {
             }
         });
         ui.separator();
+        let mut action: Option<super::subnet::SubnetAction> = None;
         // parameters with expressions evaluated (shown next to each expression)
         let evaluated = self.graph.effective_kind(id, self.cooker.frame, &std::cell::Cell::new(false));
         let values = evaluated.as_ref().ok().and_then(|k| serde_json::to_value(k).ok()).unwrap_or(serde_json::Value::Null);
@@ -498,11 +566,16 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink([false, true]).max_height((ui.available_height() - 48.0).max(60.0)).show(ui, |ui| {
             let node = self.graph.node_mut(id).unwrap();
             let crate::graph::Node { kind, exprs, name, keys, .. } = node;
-            let mut p = P { exprs, node: name.as_str(), clip: &mut self.param_clip, values: &values, keys, frame: self.cooker.frame };
+            let promote = Self::promote_target(&mut self.levels);
+            let mut p = P { exprs, node: name.as_str(), clip: &mut self.param_clip, values: &values, keys, frame: self.cooker.frame, promote, action: &mut action };
             egui::Grid::new(("params", id)).num_columns(2).spacing([12.0, 6.0]).striped(true).show(ui, |ui| {
                 kind_ui(ui, kind, &mut p);
             });
         });
+        if let Some(a) = action {
+            self.subnet_action(id, a);
+            return;
+        }
         ui.separator();
         // cooked info for this node
         if self.selected != self.graph.display {

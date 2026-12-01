@@ -26,6 +26,8 @@ pub const ACTIONS: &[&str] = &[
     "set_frame_range",
     "play",
     "stop",
+    "collapse_subnet",
+    "add_asset",
     "clear",
     "load_example",
     "frame",
@@ -161,6 +163,9 @@ pub fn command_schema() -> Value {
 pub fn node_reference() -> String {
     let mut s = String::new();
     for k in NodeKind::catalog() {
+        if matches!(k, NodeKind::Subnet { .. } | NodeKind::SubnetInput { .. }) {
+            continue; // made in the editor (collapse) or from the asset library
+        }
         let mut params = serde_json::to_value(&k).unwrap_or_default();
         if let Some(o) = params.as_object_mut() {
             o.remove("type");
@@ -211,6 +216,8 @@ Each command is an object with "action" plus only the fields it needs:
   optional interp = smooth | linear | constant. Key a parameter at two or more frames to animate
   it. clear_keys: target (optional name). set_frame_range: start, end. set_frame: frame. play / stop.
   ($F in an expression also animates, e.g. rotate.y = $F * 3 for a turntable.)
+- SUBNETS: collapse_subnet: inputs = names of the nodes to group (one of them may feed the rest of
+  the network), name. add_asset: name = an asset from the user's library, inputs, display.
 - frame: fit the view to the geometry.   undo / redo.
 - chat: when the user only asks a question (put the answer in reply, no other commands).
 "target" can also be "display" (the displayed node), "selected" or "last" (the last node you added).
@@ -245,6 +252,9 @@ CURRENT NETWORK:
 pub fn node_reference_compact() -> String {
     let mut s = String::new();
     for k in NodeKind::catalog() {
+        if matches!(k, NodeKind::Subnet { .. } | NodeKind::SubnetInput { .. }) {
+            continue;
+        }
         let v = serde_json::to_value(&k).unwrap_or_default();
         let params: Vec<String> = v
             .as_object()
@@ -280,7 +290,7 @@ Actions: add_node(type,name,params,inputs[names],display) set_params(target,para
 set_expression(target,name,expr: math, $F, ch("../node/param"))
 disconnect(target,slot) delete(target) rename(target,name) display(target) bypass(target,value)
 set_color(target,color) set_key(target,name,frame,value) set_frame_range(start,end) play stop
-clear frame undo redo chat. target may be "display" or "last".
+collapse_subnet(inputs,name) add_asset(name,inputs) clear frame undo redo chat. target may be "display" or "last".
 Node types (in:inputs, then params):
 {nodes}Merge parts, give the last node display true. Edit existing nodes with set_params; don't rebuild.
 NETWORK:
@@ -1041,6 +1051,50 @@ pub fn apply(g: &mut Graph, b: &mut Batch, c: &Command) -> Vec<LogLine> {
             b.app.push(AppAction::Stop);
             log.push(ok("stopped"));
         }
+        "collapse_subnet" | "collapse" => {
+            let mut ids = vec![];
+            for n in c.inputs.iter().flatten() {
+                match resolve(g, b, n) {
+                    Some(id) => ids.push(id),
+                    None => return vec![err(format!("collapse_subnet: no node called '{n}'"))],
+                }
+            }
+            if ids.is_empty() {
+                return vec![err("collapse_subnet: list the nodes in \"inputs\"")];
+            }
+            match g.collapse(&ids, c.name.as_deref().unwrap_or("subnet")) {
+                Ok(id) => {
+                    if let Some(n) = &c.name {
+                        b.names.insert(n.clone(), id);
+                    }
+                    b.last = Some(id);
+                    b.touched.push(id);
+                    log.push(ok(format!("collapsed {} node(s) into '{}'", ids.len(), node_name(g, id))));
+                }
+                Err(e) => log.push(err(format!("collapse_subnet: {e}"))),
+            }
+        }
+        "add_asset" => {
+            let Some(name) = c.name.clone().or(c.node_type.clone()) else { return vec![err("add_asset: missing the asset \"name\"")] };
+            match crate::assets::instance(&crate::assets::default_dir(), &name) {
+                Ok(kind) => {
+                    let ups: Vec<(usize, NodeId)> = c.inputs.iter().enumerate().filter_map(|(i, n)| n.as_ref().and_then(|n| resolve(g, b, n)).map(|id| (i, id))).collect();
+                    let pos = place(g, ups.first().map(|u| u.1));
+                    let id = g.add(kind, pos);
+                    g.rename(id, &name.to_ascii_lowercase().replace(' ', "_"));
+                    for (slot, up) in ups {
+                        let _ = g.connect(up, id, slot);
+                    }
+                    if c.display == Some(true) {
+                        g.display = Some(id);
+                    }
+                    b.last = Some(id);
+                    b.touched.push(id);
+                    log.push(ok(format!("added asset '{name}' as '{}'", node_name(g, id))));
+                }
+                Err(e) => log.push(err(format!("add_asset: {e}"))),
+            }
+        }
         "frame" | "view" | "focus" => {
             b.app.push(AppAction::Frame);
             log.push(ok("framed the view"));
@@ -1171,9 +1225,10 @@ mod tests {
         let types = s["properties"]["commands"]["items"]["properties"]["type"]["enum"].as_array().unwrap();
         assert_eq!(types.len(), NodeKind::catalog().len());
         let p = system_prompt("(empty)");
-        for k in NodeKind::catalog() {
+        for k in NodeKind::catalog().into_iter().filter(|k| !matches!(k, NodeKind::Subnet { .. } | NodeKind::SubnetInput { .. })) {
             assert!(p.contains(&format!("- {} (", k.type_name())), "{}", k.type_name());
         }
+        assert!(!p.contains("- Subnet ("), "subnets are made by collapsing, not listed with their contents");
     }
 
     #[test]
@@ -1365,7 +1420,7 @@ mod tests {
         let full = system_prompt("(empty)");
         let compact = system_prompt_compact("(empty)");
         assert!(compact.len() * 3 < full.len() * 1, "compact {} vs full {}", compact.len(), full.len());
-        for k in NodeKind::catalog() {
+        for k in NodeKind::catalog().into_iter().filter(|k| !matches!(k, NodeKind::Subnet { .. } | NodeKind::SubnetInput { .. })) {
             assert!(compact.contains(&format!("{} in:", k.type_name())), "{}", k.type_name());
         }
         assert!(compact.contains("Box in:0 center[3] divisions size[3]"));

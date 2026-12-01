@@ -179,6 +179,12 @@ impl crate::expr::Ctx for ParamCtx<'_> {
 
     fn ch(&self, path: &str) -> Result<f32, String> {
         let p = path.trim().trim_start_matches("../");
+        // ch("../name") inside a subnet: the subnet's promoted parameter
+        if path.trim().starts_with("../") && !p.contains('/') {
+            if let Some(v) = self.g.parent_params.get(p) {
+                return Ok(*v);
+            }
+        }
         let (node_name, key) = match p.rsplit_once('/') {
             Some((n, k)) => (Some(n), k),
             None => (None, p),
@@ -223,6 +229,10 @@ pub struct Graph {
     /// Timeline start and end frame ([0, 0] = the default 1-120).
     #[serde(default)]
     pub range: [f32; 2],
+    /// Promoted parameters of the subnet this graph lives in (set while cooking or
+    /// editing inside it); inner nodes read them with ch("../name").
+    #[serde(skip)]
+    pub parent_params: BTreeMap<String, f32>,
 }
 
 /// Copied nodes, as put on the clipboard (JSON text, so it works between windows).
@@ -345,6 +355,90 @@ impl Graph {
             }
             normalize_inputs(n);
         }
+    }
+
+    /// The node a subnet outputs: the display node, else the last node.
+    pub fn output_node(&self) -> Option<NodeId> {
+        self.display.filter(|d| self.node(*d).is_some()).or_else(|| self.nodes.last().map(|n| n.id))
+    }
+
+    /// Does anything in this network depend on the frame (keys, $F/$T, nested subnets)?
+    pub fn uses_time(&self) -> bool {
+        self.nodes.iter().any(|n| !n.keys.is_empty() || n.exprs.values().any(|e| crate::expr::uses_time(e)) || n.kind.uses_time())
+    }
+
+    /// Moves the given nodes into a new Subnet node. Wires from outside become subnet
+    /// inputs (SubnetInput nodes inside); at most one selected node may feed the rest.
+    pub fn collapse(&mut self, ids: &[NodeId], name: &str) -> Result<NodeId, String> {
+        let set: HashSet<NodeId> = ids.iter().copied().filter(|i| self.node(*i).is_some()).collect();
+        if set.is_empty() {
+            return Err("select the nodes to put in the subnet".into());
+        }
+        let members: Vec<Node> = self.nodes.iter().filter(|n| set.contains(&n.id)).cloned().collect();
+        let mut ups: Vec<NodeId> = vec![];
+        for n in &members {
+            for u in n.inputs.iter().flatten() {
+                if !set.contains(u) && !ups.contains(u) {
+                    ups.push(*u);
+                }
+            }
+        }
+        let mut outs: Vec<NodeId> = vec![];
+        for n in self.nodes.iter().filter(|n| !set.contains(&n.id)) {
+            for u in n.inputs.iter().flatten() {
+                if set.contains(u) && !outs.contains(u) {
+                    outs.push(*u);
+                }
+            }
+        }
+        if outs.len() > 1 {
+            return Err("only one of the selected nodes may feed nodes outside the selection".into());
+        }
+        let out = outs.first().copied().or(self.display.filter(|d| set.contains(d))).unwrap_or(members.last().unwrap().id);
+        // the inner network keeps the nodes (and their ids)
+        let mut inner = Graph { nodes: members.clone(), next_id: self.next_id, ..Default::default() };
+        let min = members.iter().fold([f32::MAX, f32::MAX], |m, n| [m[0].min(n.pos[0]), m[1].min(n.pos[1])]);
+        for (i, u) in ups.iter().enumerate() {
+            let sid = inner.add(NodeKind::SubnetInput { index: i as u32 }, [min[0] + i as f32 * 190.0, min[1] - 80.0]);
+            inner.rename(sid, &format!("input{}", i + 1));
+            for n in &mut inner.nodes {
+                if n.id != sid {
+                    for inp in &mut n.inputs {
+                        if *inp == Some(*u) {
+                            *inp = Some(sid);
+                        }
+                    }
+                }
+            }
+        }
+        inner.display = Some(out);
+        let center = {
+            let s = members.iter().fold([0.0, 0.0], |a, n| [a[0] + n.pos[0], a[1] + n.pos[1]]);
+            [s[0] / members.len() as f32, s[1] / members.len() as f32]
+        };
+        let was_display = self.display.is_some_and(|d| set.contains(&d));
+        self.nodes.retain(|n| !set.contains(&n.id));
+        let sub = self.add(NodeKind::Subnet { asset: None, graph: Box::new(inner), params: BTreeMap::new() }, center);
+        self.rename(sub, if name.trim().is_empty() { "subnet" } else { name });
+        for (i, u) in ups.iter().enumerate() {
+            let n = self.node_mut(sub).unwrap();
+            while n.inputs.len() <= i {
+                n.inputs.push(None);
+            }
+            n.inputs[i] = Some(*u);
+            normalize_inputs(n);
+        }
+        for n in &mut self.nodes {
+            for inp in &mut n.inputs {
+                if inp.is_some_and(|x| set.contains(&x)) {
+                    *inp = Some(sub);
+                }
+            }
+        }
+        if was_display || self.display.is_none_or(|d| self.node(d).is_none()) {
+            self.display = Some(sub);
+        }
+        Ok(sub)
     }
 
     /// Timeline range, with the 1-120 default for networks that never set one.
@@ -539,11 +633,13 @@ pub struct Cooker {
     pub last_cooked: usize,
     /// Current frame for `$F` (time-dependent nodes re-cook when it changes).
     pub frame: f32,
+    /// Geometry arriving at the subnet being cooked (or edited): SubnetInput i reads slot i.
+    pub subnet_inputs: Vec<Option<Arc<Geo>>>,
 }
 
 impl Default for Cooker {
     fn default() -> Self {
-        Self { cache: HashMap::new(), last_ms: 0.0, last_cooked: 0, frame: 1.0 }
+        Self { cache: HashMap::new(), last_ms: 0.0, last_cooked: 0, frame: 1.0, subnet_inputs: vec![] }
     }
 }
 
@@ -592,6 +688,12 @@ impl Cooker {
         if used_time.get() || kind.uses_time() {
             self.frame.to_bits().hash(&mut h);
         }
+        if let NodeKind::SubnetInput { index } = &kind {
+            match self.subnet_inputs.get(*index as usize) {
+                Some(Some(g)) => (Arc::as_ptr(g) as usize).hash(&mut h),
+                _ => 0usize.hash(&mut h),
+            }
+        }
         node.bypass.hash(&mut h);
         let mut inputs = Vec::with_capacity(node.inputs.len());
         let mut upstream_err = None;
@@ -630,6 +732,8 @@ impl Cooker {
         let t0 = Instant::now();
         let r: CookResult = if node.bypass {
             Ok(inputs.first().cloned().flatten().unwrap_or_default())
+        } else if let NodeKind::SubnetInput { index } = &kind {
+            self.subnet_inputs.get(*index as usize).cloned().flatten().ok_or_else(|| format!("subnet input {} is not connected", index + 1))
         } else {
             nodes::cook_at(&kind, &inputs, self.frame).map(Arc::new)
         };
@@ -891,6 +995,56 @@ mod tests {
         g.range = [10.0, 50.0];
         assert_eq!(g.frame_range(), (10.0, 50.0));
         assert_eq!(crate::document::from_json(&crate::document::to_json(&g)).unwrap(), g, "keys and range are saved");
+    }
+
+    #[test]
+    fn collapse_into_a_subnet_keeps_the_result() {
+        let mut g = crate::examples::twisted_tower();
+        let before = Cooker::default().cook(&g, g.display.unwrap()).unwrap();
+        let ids: Vec<NodeId> = ["polyextrude1", "twist1"].iter().map(|n| g.find_by_name(n).unwrap().id).collect();
+        let sub = g.collapse(&ids, "tower_core").unwrap();
+        assert_eq!(g.nodes.len(), 3, "box1, tower_core, color1");
+        assert_eq!(g.node(sub).unwrap().name, "tower_core");
+        let NodeKind::Subnet { graph: inner, .. } = &g.node(sub).unwrap().kind else { panic!() };
+        assert_eq!(inner.nodes.len(), 3, "the two nodes plus input1");
+        assert!(inner.find_by_name("input1").is_some());
+        let after = Cooker::default().cook(&g, g.display.unwrap()).unwrap();
+        assert_eq!(after.points.len(), before.points.len());
+        assert!((after.volume() - before.volume()).abs() < 1e-4);
+        // two separate outputs can't be collapsed
+        let mut s = crate::examples::scattered_spheres();
+        let two: Vec<NodeId> = ["mountain1", "sphere1"].iter().map(|n| s.find_by_name(n).unwrap().id).collect();
+        assert!(s.collapse(&two, "x").is_err());
+    }
+
+    #[test]
+    fn promoted_parameters_and_animation_inside_subnets() {
+        let mut g = crate::examples::twisted_tower();
+        let tw = g.find_by_name("twist1").unwrap().id;
+        let sub = g.collapse(&[tw], "spin").unwrap();
+        if let NodeKind::Subnet { graph: inner, params, .. } = &mut g.node_mut(sub).unwrap().kind {
+            params.insert("amount".into(), 0.0);
+            let t = inner.find_by_name("twist1").unwrap().id;
+            inner.node_mut(t).unwrap().exprs.insert("angle".into(), "ch(\"../amount\")".into());
+        }
+        let mut c = Cooker::default();
+        let flat = c.cook(&g, g.display.unwrap()).unwrap();
+        if let NodeKind::Subnet { params, .. } = &mut g.node_mut(sub).unwrap().kind {
+            params.insert("amount".into(), 90.0);
+        }
+        let turned = c.cook(&g, g.display.unwrap()).unwrap();
+        assert_ne!(flat.points, turned.points, "the promoted parameter reaches inside");
+        // animation inside a subnet makes the subnet recook per frame
+        if let NodeKind::Subnet { graph: inner, .. } = &mut g.node_mut(sub).unwrap().kind {
+            let t = inner.find_by_name("twist1").unwrap().id;
+            inner.node_mut(t).unwrap().exprs.insert("angle".into(), "$F".into());
+        }
+        c.frame = 5.0;
+        c.cook(&g, sub).unwrap();
+        c.frame = 6.0;
+        c.cook(&g, sub).unwrap();
+        assert_eq!(c.last_cooked, 1);
+        assert_eq!(crate::document::from_json(&crate::document::to_json(&g)).unwrap(), g, "subnets save and load");
     }
 
     #[test]
