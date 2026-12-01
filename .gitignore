@@ -1,0 +1,7 @@
+/target
+*.pdb
+*.tmp
+.env
+settings.json
+Thumbs.db
+.DS_Store

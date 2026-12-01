@@ -1,0 +1,80 @@
+# ProcForge
+
+<img src="assets/icons/procforge-256.png" width="96" align="right" alt="ProcForge icon">
+
+A node-based **procedural 3D modeling** app written in Rust. You build geometry by
+wiring nodes into a network: every change upstream re-cooks everything downstream,
+so a model stays fully editable. The workflow is inspired by procedural VFX tools;
+ProcForge is an independent, original project.
+
+![ProcForge: viewport, parameters and network editor](docs/screenshot.png)
+
+## Features
+
+- **Network editor**: press **Tab** (or right-click) to add nodes, drag from a node's
+  bottom port to another node's input to wire them, and drop a wire on empty space to
+  add a node that's already connected. Click the **right strip** of a node to set the
+  display flag and the **left strip** to bypass it.
+- **23 node types**
+  - Generate: Box, Sphere, Tube (cylinder/cone), Torus, Grid, Circle, Line, File (OBJ/STL)
+  - Modify: Transform, Mountain (fractal noise), Twist, Subdivide (Catmull-Clark),
+    PolyExtrude, Color, Mirror, Fuse, Reverse
+  - Copy: Scatter, Copy to Points, Copy and Transform
+  - Combine: Merge, Switch, Null
+- **Cooking with a cache**: only nodes whose parameters or inputs changed re-cook. Errors
+  show up as red nodes with a tooltip.
+- **Viewport**: shaded OpenGL view with smooth/hard edges, wireframe and point overlays,
+  a ground grid, frame (F) and home (H).
+- **Files**: `.procforge` network files (versioned JSON, saved atomically), OBJ/STL import
+  and export, unlimited-ish undo/redo (200 steps), and four built-in examples.
+
+## AI Copilot
+
+The **AI Copilot** panel (left; toggle with Ctrl+Space) builds and edits the network from chat.
+
+- **Local models** via [Ollama](https://ollama.com) (e.g. `ollama pull qwen3:8b`); answers are
+  constrained to ProcForge's command schema and stream in, so nodes appear as they are decided.
+- **Cloud models** via [OpenRouter](https://openrouter.ai): add a key and pick models in the
+  Copilot settings. Token counts and cost are shown per answer. The key is stored only in
+  `%APPDATA%\ProcForge\settings.json`, never in the project.
+- **Pictures**: drop 1-9 images (or use *Pictures...*); a vision model describes them and the
+  builder model turns the description into nodes.
+- **Check and fix**: after each answer the network is cooked; errors go back to the model for
+  one correction round. Each answer is a single undo step.
+- **Instant commands** need no model: "undo", "frame", "delete box1", "display OUT",
+  "bypass twist1", "make it red".
+- Testing: `procforge --copilot "a table with four legs" --copilot-model qwen3:8b`.
+
+## Controls
+
+| Where | Action |
+|---|---|
+| Network | Tab / right-click: add node · drag: move node or pan · wheel: zoom · Del: delete · F: frame |
+| Viewport | drag: orbit · Shift+drag or middle-drag: pan · wheel or right-drag: zoom · F frame · H home · W wire · P points · G grid |
+| Anywhere | Ctrl+N new · Ctrl+O open · Ctrl+S save · Ctrl+Shift+S save as · Ctrl+Z undo · Ctrl+Y redo |
+
+## Build
+
+Requires a stable Rust toolchain (tested with 1.99).
+
+```powershell
+cargo run --release
+cargo test
+```
+
+On a low-memory machine, build with `cargo build -j 1`.
+
+To regenerate the icons: `python tools/make_icons.py`.
+
+## Layout
+
+| Path | What it holds |
+|---|---|
+| `src/geo.rs` | Geometry: points, polygons and polylines, plus normals, volume and fuse |
+| `src/prims.rs`, `src/ops.rs` | Primitive generators and geometry operators |
+| `src/nodes.rs` | Node types, their parameters and cook functions |
+| `src/graph.rs` | The network and the caching cooker |
+| `src/document.rs`, `src/io.rs` | Network files, OBJ/STL |
+| `src/render.rs`, `src/camera.rs` | OpenGL viewport |
+| `src/copilot.rs`, `src/llm.rs`, `src/openrouter.rs` | AI Copilot: command language, model worker, cloud client |
+| `src/app*.rs` | UI: menu, network editor, parameters, viewport, Copilot panel |
