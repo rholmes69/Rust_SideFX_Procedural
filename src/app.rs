@@ -3,6 +3,7 @@
 
 mod copilot_ui;
 mod mcp_ui;
+mod multiview_ui;
 mod network;
 mod params;
 mod sheet;
@@ -61,6 +62,7 @@ pub struct App {
     mcp: Option<crate::mcp_http::Server>,
     mcp_status: String,
     mcp_shots: Vec<mcp_ui::PendingShot>,
+    mv: multiview_ui::MultiView,
     /// Size of the network editor last frame.
     net_size: egui::Vec2,
     wire_from: Option<NodeId>,
@@ -112,6 +114,7 @@ impl App {
             mcp: None,
             mcp_status: "Off".into(),
             mcp_shots: Vec::new(),
+            mv: multiview_ui::MultiView::default(),
             net_size: egui::vec2(500.0, 400.0),
             wire_from: None,
             tab_menu: None,
@@ -736,6 +739,7 @@ impl eframe::App for App {
         self.tab_menu_ui(ctx);
         self.recovery_ui(ctx);
         self.bench_window(ctx);
+        self.multiview_window(ctx);
 
         self.track_changes(ctx);
         if self.is_dirty() && self.autosave.as_ref().is_some_and(|s| s.due()) {
