@@ -45,6 +45,20 @@ pub fn scrub_frame(x: f32, left: f32, width: f32, s: f32, e: f32) -> f32 {
     (s + ((x - left) / width.max(1.0)).clamp(0.0, 1.0) * span).round()
 }
 
+/// A "nice" frame step (1, 2, 5, 10, 20, 50...) that keeps tick labels ~30 px apart.
+pub fn tick_step(span: f32, width_px: f32) -> f32 {
+    let min_step = span * 30.0 / width_px.max(1.0);
+    let mut base = 1.0;
+    loop {
+        for m in [1.0, 2.0, 5.0] {
+            if base * m >= min_step {
+                return base * m;
+            }
+        }
+        base *= 10.0;
+    }
+}
+
 /// ffmpeg arguments that turn `frame_0001.png...` into an MP4 (even dimensions for H.264).
 pub fn ffmpeg_args(dir: &std::path::Path) -> Vec<String> {
     vec![
@@ -124,7 +138,7 @@ impl App {
             painter.rect_filled(rect, 3, Color32::from_gray(32));
             let span = (e - s).max(1.0);
             let x_of = |fr: f32| rect.left() + (fr - s) / span * rect.width();
-            let step = if span > 400.0 { 50.0 } else if span > 150.0 { 20.0 } else if span > 60.0 { 10.0 } else { 5.0 };
+            let step = tick_step(span, rect.width());
             let mut t = (s / step).ceil() * step;
             while t <= e {
                 let x = x_of(t);
@@ -280,6 +294,17 @@ mod tests {
         assert_eq!(scrub_frame(215.0, 100.0, 230.0, 1.0, 24.0), 13.0, "middle of 1..24 rounds to 13");
         assert_eq!(scrub_frame(-50.0, 100.0, 230.0, 1.0, 24.0), 1.0, "clamped to the range");
         assert_eq!(scrub_frame(999.0, 100.0, 230.0, 10.0, 50.0), 50.0);
+    }
+
+    #[test]
+    fn tick_labels_stay_apart() {
+        assert_eq!(tick_step(119.0, 120.0), 50.0, "a narrow bar shows few labels");
+        assert_eq!(tick_step(119.0, 600.0), 10.0);
+        assert_eq!(tick_step(23.0, 600.0), 2.0);
+        assert_eq!(tick_step(5.0, 2000.0), 1.0);
+        for (span, w) in [(119.0, 120.0), (1000.0, 300.0), (24.0, 120.0)] {
+            assert!(tick_step(span, w) / span * w >= 30.0);
+        }
     }
 
     #[test]

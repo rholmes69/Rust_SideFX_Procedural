@@ -226,6 +226,11 @@ HOW TO BUILD WELL:
   and pscale (1). CopyToPoints scales each copy by pscale and, with align, stands it along N.
   Vary sizes with AttribRandomize (name pscale) between Scatter and CopyToPoints.
   Subdivide smooths (2 iterations is plenty).
+- Boolean: input 1 = A, input 2 = B; operation 0 union, 1 subtract (holes: A minus B), 2 intersect.
+  Both inputs must be closed solids. PolyBevel rounds the edges of a closed solid (segments 1 = chamfer).
+- Curve makes a smooth path through points; Sweep moves a profile (input 2, or a circle of radius)
+  along a path (input 1) for pipes, rails, handles; Revolve spins a profile curve in the XY plane
+  (x = distance from the axis) around Y for vases, bottles, wheels.
 - Keep counts sensible (under 500 copies, rows/cols under 200).
 - Give every Color node a colour; use Color after a shape, before it is merged.
 

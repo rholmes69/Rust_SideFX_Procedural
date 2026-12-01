@@ -15,13 +15,13 @@ ProcForge is an independent, original project.
   bottom port to another node's input to wire them, and drop a wire on empty space to
   add a node that's already connected. Click the **right strip** of a node to set the
   display flag and the **left strip** to bypass it.
-- **27 node types**
-  - Generate: Box, Sphere, Tube (cylinder/cone), Torus, Grid, Circle, Line, File (OBJ/STL)
+- **32 node types**
+  - Generate: Box, Sphere, Tube (cylinder/cone), Torus, Grid, Circle, Line, Curve, File (OBJ/STL)
   - Modify: Transform, Mountain (fractal noise), Twist, Subdivide (Catmull-Clark),
-    PolyExtrude, Color, Mirror, Fuse, Reverse
+    PolyExtrude, PolyBevel (chamfer or rounded), Sweep, Revolve, Color, Mirror, Fuse, Reverse
   - Attribute: Normal, Attribute Create, Attribute Randomize, Point Expression
   - Copy: Scatter (writes `N` and `pscale`), Copy to Points (scales by `pscale`, aligns to `N`), Copy and Transform
-  - Combine: Merge, Switch, Null
+  - Combine: Boolean (union / subtract / intersect, watertight results), Merge, Switch, Null
 - **Cooking with a cache**: only nodes whose parameters or inputs changed re-cook. Errors
   show up as red nodes with a tooltip.
 - **Attributes and spreadsheet**: point attributes (`N`, `pscale` and your own float or vector

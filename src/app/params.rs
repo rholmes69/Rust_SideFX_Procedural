@@ -246,6 +246,33 @@ fn kind_ui(ui: &mut Ui, kind: &mut NodeKind, p: &mut P) {
             f32_row(ui, p, "length", "Length", length, 0.01, 0.0..=10000.0);
             u32_row(ui, p, "points", "Points", points, 2..=100_000);
         }
+        Curve { points, closed, smooth } => {
+            let mut remove = None;
+            let n = points.len();
+            for (i, pt) in points.iter_mut().enumerate() {
+                ui.label(format!("Point {}", i + 1));
+                ui.horizontal(|ui| {
+                    for (c, axis) in pt.iter_mut().zip(["x", "y", "z"]) {
+                        ui.add(DragValue::new(c).speed(0.01).max_decimals(3).prefix(format!("{axis} ")));
+                    }
+                    if n > 2 && ui.small_button("x").on_hover_text("Remove this point").clicked() {
+                        remove = Some(i);
+                    }
+                });
+                ui.end_row();
+            }
+            if let Some(i) = remove {
+                points.remove(i);
+            }
+            ui.label("");
+            if ui.button("Add point").clicked() {
+                let last = *points.last().unwrap_or(&[0.0; 3]);
+                points.push([last[0], last[1] + 0.5, last[2]]);
+            }
+            ui.end_row();
+            bool_row(ui, "Closed", closed);
+            u32_row(ui, p, "smooth", "Smoothness", smooth, 1..=64);
+        }
         File { path, reload } => {
             ui.label("File");
             ui.horizontal(|ui| {
@@ -282,6 +309,38 @@ fn kind_ui(ui: &mut Ui, kind: &mut NodeKind, p: &mut P) {
             f32_row(ui, p, "distance", "Distance", distance, 0.005, -100.0..=100.0);
             f32_row(ui, p, "inset", "Inset", inset, 0.005, 0.0..=0.99);
             bool_row(ui, "Output back", output_back);
+        }
+        PolyBevel { distance, segments } => {
+            f32_row(ui, p, "distance", "Distance", distance, 0.002, 0.0..=100.0);
+            u32_row(ui, p, "segments", "Segments", segments, 1..=12);
+        }
+        Sweep { radius, divisions, twist, end_scale, caps } => {
+            f32_row(ui, p, "radius", "Radius (no profile)", radius, 0.005, 0.0..=100.0);
+            u32_row(ui, p, "divisions", "Divisions (no profile)", divisions, 3..=256);
+            f32_row(ui, p, "twist", "Twist", twist, 0.5, -36000.0..=36000.0);
+            f32_row(ui, p, "end_scale", "End scale", end_scale, 0.01, 0.0..=100.0);
+            bool_row(ui, "End caps", caps);
+        }
+        Revolve { axis, angle, divisions, caps } => {
+            ui.label("Axis");
+            ui.horizontal(|ui| {
+                for (i, n) in ["X", "Y", "Z"].iter().enumerate() {
+                    ui.radio_value(axis, i as u32, *n);
+                }
+            });
+            ui.end_row();
+            f32_row(ui, p, "angle", "Angle", angle, 0.5, -360.0..=360.0);
+            u32_row(ui, p, "divisions", "Divisions", divisions, 3..=512);
+            bool_row(ui, "End caps", caps);
+        }
+        Boolean { operation } => {
+            ui.label("Operation");
+            ui.horizontal(|ui| {
+                for (i, n) in ["Union", "Subtract", "Intersect"].iter().enumerate() {
+                    ui.radio_value(operation, i as u32, *n);
+                }
+            });
+            ui.end_row();
         }
         Color { color, random, seed } => {
             bool_row(ui, "Random per polygon", random);

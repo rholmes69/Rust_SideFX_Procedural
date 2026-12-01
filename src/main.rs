@@ -4,6 +4,7 @@ mod app;
 mod autosave;
 mod camera;
 mod copilot;
+mod csg;
 mod document;
 mod examples;
 mod expr;
@@ -17,6 +18,7 @@ mod ops;
 mod prims;
 mod render;
 mod settings;
+mod shape_ops;
 
 use eframe::egui;
 

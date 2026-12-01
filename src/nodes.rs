@@ -18,12 +18,20 @@ pub enum NodeKind {
     Grid { size: [f32; 2], center: [f32; 3], rows: u32, cols: u32 },
     Circle { radius: f32, divisions: u32, center: [f32; 3] },
     Line { origin: [f32; 3], direction: [f32; 3], length: f32, points: u32 },
+    /// A smooth curve through control points.
+    Curve { points: Vec<[f32; 3]>, closed: bool, smooth: u32 },
     File { path: String, reload: u32 },
     Transform { translate: [f32; 3], rotate: [f32; 3], scale: [f32; 3], uniform: f32 },
     Mountain { height: f32, frequency: f32, offset: [f32; 3], octaves: u32, seed: u32 },
     Twist { angle: f32 },
     Subdivide { iterations: u32 },
     PolyExtrude { distance: f32, inset: f32, output_back: bool },
+    PolyBevel { distance: f32, segments: u32 },
+    /// Profile (input 2, or a circle) swept along a path (input 1).
+    Sweep { radius: f32, divisions: u32, twist: f32, end_scale: f32, caps: bool },
+    Revolve { axis: u32, angle: f32, divisions: u32, caps: bool },
+    /// 0 union, 1 subtract (A minus B), 2 intersect
+    Boolean { operation: u32 },
     Color { color: [f32; 3], random: bool, seed: u32 },
     Mirror { axis: u32, keep_original: bool },
     Fuse { distance: f32 },
@@ -71,12 +79,17 @@ impl NodeKind {
             Grid { size: [4.0, 4.0], center: [0.0, 0.0, 0.0], rows: 10, cols: 10 },
             Circle { radius: 0.5, divisions: 24, center: [0.0, 0.0, 0.0] },
             Line { origin: [0.0, 0.0, 0.0], direction: [0.0, 1.0, 0.0], length: 1.0, points: 10 },
+            Curve { points: vec![[0.0, 0.0, 0.0], [0.6, 0.5, 0.0], [0.0, 1.0, 0.4], [0.5, 1.6, 0.0]], closed: false, smooth: 8 },
             File { path: String::new(), reload: 0 },
             Transform { translate: [0.0; 3], rotate: [0.0; 3], scale: [1.0; 3], uniform: 1.0 },
             Mountain { height: 0.3, frequency: 1.0, offset: [0.0; 3], octaves: 4, seed: 0 },
             Twist { angle: 90.0 },
             Subdivide { iterations: 1 },
             PolyExtrude { distance: 0.2, inset: 0.0, output_back: false },
+            PolyBevel { distance: 0.05, segments: 1 },
+            Sweep { radius: 0.1, divisions: 16, twist: 0.0, end_scale: 1.0, caps: true },
+            Revolve { axis: 1, angle: 360.0, divisions: 32, caps: true },
+            Boolean { operation: 1 },
             Color { color: [0.9, 0.55, 0.2], random: false, seed: 0 },
             Mirror { axis: 0, keep_original: true },
             Fuse { distance: 0.001 },
@@ -109,12 +122,17 @@ impl NodeKind {
             Grid { .. } => "Grid",
             Circle { .. } => "Circle",
             Line { .. } => "Line",
+            Curve { .. } => "Curve",
             File { .. } => "File",
             Transform { .. } => "Transform",
             Mountain { .. } => "Mountain",
             Twist { .. } => "Twist",
             Subdivide { .. } => "Subdivide",
             PolyExtrude { .. } => "PolyExtrude",
+            PolyBevel { .. } => "PolyBevel",
+            Sweep { .. } => "Sweep",
+            Revolve { .. } => "Revolve",
+            Boolean { .. } => "Boolean",
             Color { .. } => "Color",
             Mirror { .. } => "Mirror",
             Fuse { .. } => "Fuse",
@@ -135,7 +153,8 @@ impl NodeKind {
     pub fn category(&self) -> &'static str {
         use NodeKind::*;
         match self {
-            Box { .. } | Sphere { .. } | Tube { .. } | Torus { .. } | Grid { .. } | Circle { .. } | Line { .. } | File { .. } => "Generate",
+            Box { .. } | Sphere { .. } | Tube { .. } | Torus { .. } | Grid { .. } | Circle { .. } | Line { .. } | Curve { .. } | File { .. } => "Generate",
+            Boolean { .. } => "Combine",
             Scatter { .. } | CopyToPoints { .. } | CopyTransform { .. } => "Copy",
             Normal | AttribCreate { .. } | AttribRandomize { .. } | PointExpression { .. } => "Attribute",
             Merge | Switch { .. } | Null => "Combine",
@@ -153,12 +172,17 @@ impl NodeKind {
             Grid { .. } => "A flat grid of quads on the ground plane",
             Circle { .. } => "A filled circle polygon",
             Line { .. } => "An open polyline",
+            Curve { .. } => "A smooth curve through control points (open or closed)",
             File { .. } => "Loads an OBJ or STL file",
             Transform { .. } => "Translate, rotate and scale",
             Mountain { .. } => "Displaces points by fractal noise",
             Twist { .. } => "Twists around the Y axis",
             Subdivide { .. } => "Catmull-Clark smoothing subdivision",
             PolyExtrude { .. } => "Extrudes each polygon along its normal",
+            PolyBevel { .. } => "Bevels every edge of a closed mesh (1 segment = chamfer, more = rounded)",
+            Sweep { .. } => "Sweeps a profile (input 2, or a circle) along a path curve (input 1)",
+            Revolve { .. } => "Spins a profile curve around an axis (vases, wheels, bottles)",
+            Boolean { .. } => "Union, subtract (A minus B) or intersect two closed meshes",
             Color { .. } => "Sets a colour, or random colours per polygon",
             Mirror { .. } => "Mirrors across the X, Y or Z plane",
             Fuse { .. } => "Welds points that are close together",
@@ -179,7 +203,10 @@ impl NodeKind {
     pub fn inputs(&self) -> Inputs {
         use NodeKind::*;
         match self {
-            Box { .. } | Sphere { .. } | Tube { .. } | Torus { .. } | Grid { .. } | Circle { .. } | Line { .. } | File { .. } => Inputs::Fixed(&[]),
+            Box { .. } | Sphere { .. } | Tube { .. } | Torus { .. } | Grid { .. } | Circle { .. } | Line { .. } | Curve { .. } | File { .. } => Inputs::Fixed(&[]),
+            Boolean { .. } => Inputs::Fixed(&["A", "B"]),
+            Sweep { .. } => Inputs::Fixed(&["Path", "Profile (optional)"]),
+            Revolve { .. } => Inputs::Fixed(&["Profile"]),
             CopyToPoints { .. } => Inputs::Fixed(&["Geometry to copy", "Target points"]),
             Merge | Switch { .. } => Inputs::Variadic,
             _ => Inputs::Fixed(&["Input"]),
@@ -229,6 +256,7 @@ pub fn cook_at(kind: &NodeKind, inputs: &[Option<Arc<Geo>>], frame: f32) -> Resu
         Grid { size, center, rows, cols } => prims::make_grid(size[0], size[1], v3(*center), *rows, *cols),
         Circle { radius, divisions, center } => prims::make_circle(*radius, *divisions, v3(*center)),
         Line { origin, direction, length, points } => prims::make_line(v3(*origin), v3(*direction), *length, *points),
+        Curve { points, closed, smooth } => crate::shape_ops::make_curve(points, *closed, *smooth)?,
         File { path, .. } => {
             if path.trim().is_empty() {
                 return Err("choose a file to load".into());
@@ -255,6 +283,20 @@ pub fn cook_at(kind: &NodeKind, inputs: &[Option<Arc<Geo>>], frame: f32) -> Resu
             g
         }
         PolyExtrude { distance, inset, output_back } => ops::poly_extrude(input(inputs, 0)?, *distance, *inset, *output_back),
+        PolyBevel { distance, segments } => crate::shape_ops::poly_bevel(input(inputs, 0)?, *distance, *segments)?,
+        Sweep { radius, divisions, twist, end_scale, caps } => {
+            let profile = inputs.get(1).and_then(|g| g.as_deref());
+            crate::shape_ops::sweep(input(inputs, 0)?, profile, *radius, *divisions, *twist, *end_scale, *caps)?
+        }
+        Revolve { axis, angle, divisions, caps } => crate::shape_ops::revolve(input(inputs, 0)?, *axis, *angle, *divisions, *caps)?,
+        Boolean { operation } => {
+            let op = match operation {
+                0 => crate::csg::BoolOp::Union,
+                2 => crate::csg::BoolOp::Intersect,
+                _ => crate::csg::BoolOp::Subtract,
+            };
+            crate::csg::boolean(input(inputs, 0)?, input(inputs, 1)?, op)?
+        }
         Color { color, random, seed } => {
             let mut g = input(inputs, 0)?.clone();
             if *random {
