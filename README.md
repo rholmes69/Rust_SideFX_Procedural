@@ -9,6 +9,9 @@ ProcForge is an independent, original project.
 
 ![ProcForge: viewport, parameters and network editor](docs/screenshot.png)
 
+**Documentation:** [User guide](docs/user/README.md) · [Developer docs](docs/dev/README.md) ·
+[Roadmap](docs/ROADMAP.md)
+
 ## Features
 
 - **Network editor**: press **Tab** (or right-click) to add nodes, drag from a node's
