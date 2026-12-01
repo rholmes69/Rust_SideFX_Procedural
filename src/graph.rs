@@ -22,6 +22,28 @@ pub struct Node {
     pub inputs: Vec<Option<NodeId>>,
     #[serde(default)]
     pub bypass: bool,
+    /// Colour override for the node box in the editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 3]>,
+}
+
+/// A sticky note in the network editor.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Note {
+    pub id: u64,
+    pub pos: [f32; 2],
+    pub size: [f32; 2],
+    pub text: String,
+}
+
+/// A titled, coloured frame; moving it moves the nodes inside.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct NetBox {
+    pub id: u64,
+    pub pos: [f32; 2],
+    pub size: [f32; 2],
+    pub title: String,
+    pub color: [u8; 3],
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -30,7 +52,20 @@ pub struct Graph {
     /// The node whose result is shown in the viewport (Houdini's display flag).
     pub display: Option<NodeId>,
     pub next_id: NodeId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boxes: Vec<NetBox>,
 }
+
+/// Copied nodes, as put on the clipboard (JSON text, so it works between windows).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Clip {
+    pub format: String,
+    pub nodes: Vec<Node>,
+}
+
+pub const CLIP_FORMAT: &str = "procforge-clip";
 
 impl Graph {
     pub fn node(&self, id: NodeId) -> Option<&Node> {
@@ -52,12 +87,19 @@ impl Graph {
         (1..).map(|i| format!("{base}{i}")).find(|n| self.find_by_name(n).is_none()).unwrap()
     }
 
-    pub fn add(&mut self, kind: NodeKind, pos: [f32; 2]) -> NodeId {
-        self.next_id = self.next_id.max(self.nodes.iter().map(|n| n.id + 1).max().unwrap_or(0));
+    /// A fresh id for a node, note or box (never reused).
+    pub fn alloc_id(&mut self) -> u64 {
+        let used = self.nodes.iter().map(|n| n.id).chain(self.notes.iter().map(|n| n.id)).chain(self.boxes.iter().map(|b| b.id));
+        self.next_id = self.next_id.max(used.max().map_or(0, |m| m + 1));
         let id = self.next_id;
         self.next_id += 1;
+        id
+    }
+
+    pub fn add(&mut self, kind: NodeKind, pos: [f32; 2]) -> NodeId {
+        let id = self.alloc_id();
         let name = self.unique_name(&kind.type_name().to_ascii_lowercase());
-        let mut node = Node { id, name, kind, pos, inputs: Vec::new(), bypass: false };
+        let mut node = Node { id, name, kind, pos, inputs: Vec::new(), bypass: false, color: None };
         normalize_inputs(&mut node);
         self.nodes.push(node);
         if self.display.is_none() {
@@ -136,6 +178,103 @@ impl Graph {
             }
             normalize_inputs(n);
         }
+    }
+
+    /// Copies nodes; wires to nodes outside the set are dropped.
+    pub fn copy(&self, ids: &[NodeId]) -> Clip {
+        let nodes = self
+            .nodes
+            .iter()
+            .filter(|n| ids.contains(&n.id))
+            .map(|n| {
+                let mut c = n.clone();
+                for i in &mut c.inputs {
+                    if i.is_some_and(|up| !ids.contains(&up)) {
+                        *i = None;
+                    }
+                }
+                c
+            })
+            .collect();
+        Clip { format: CLIP_FORMAT.into(), nodes }
+    }
+
+    /// Pastes copied nodes shifted by `offset`, with new ids and unique names.
+    /// Returns the new node ids.
+    pub fn paste(&mut self, clip: &Clip, offset: [f32; 2]) -> Vec<NodeId> {
+        let mut map: HashMap<NodeId, NodeId> = HashMap::new();
+        for n in &clip.nodes {
+            let id = self.alloc_id();
+            map.insert(n.id, id);
+        }
+        let mut out = vec![];
+        for n in &clip.nodes {
+            let mut c = n.clone();
+            c.id = map[&n.id];
+            c.pos = [n.pos[0] + offset[0], n.pos[1] + offset[1]];
+            if self.find_by_name(&c.name).is_some() {
+                c.name = self.unique_name(&c.name);
+            }
+            c.inputs = n.inputs.iter().map(|i| i.and_then(|up| map.get(&up).copied())).collect();
+            normalize_inputs(&mut c);
+            out.push(c.id);
+            self.nodes.push(c);
+        }
+        if self.display.is_none() {
+            self.display = out.last().copied();
+        }
+        out
+    }
+
+    /// Tidies nodes into rows by depth (inputs above outputs), keeping their left-to-right order.
+    pub fn layout(&mut self, ids: &[NodeId]) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut depth: HashMap<NodeId, usize> = HashMap::new();
+        fn depth_of(g: &Graph, id: NodeId, ids: &[NodeId], memo: &mut HashMap<NodeId, usize>, guard: usize) -> usize {
+            if let Some(d) = memo.get(&id) {
+                return *d;
+            }
+            let d = if guard > 512 {
+                0
+            } else {
+                g.node(id)
+                    .map(|n| n.inputs.iter().flatten().filter(|u| ids.contains(u)).map(|u| depth_of(g, *u, ids, memo, guard + 1) + 1).max().unwrap_or(0))
+                    .unwrap_or(0)
+            };
+            memo.insert(id, d);
+            d
+        }
+        for &id in ids {
+            depth_of(self, id, ids, &mut depth, 0);
+        }
+        let x0 = ids.iter().filter_map(|i| self.node(*i)).map(|n| n.pos[0]).fold(f32::MAX, f32::min);
+        let y0 = ids.iter().filter_map(|i| self.node(*i)).map(|n| n.pos[1]).fold(f32::MAX, f32::min);
+        let max_d = depth.values().copied().max().unwrap_or(0);
+        for d in 0..=max_d {
+            let mut row: Vec<NodeId> = ids.iter().copied().filter(|i| depth.get(i) == Some(&d)).collect();
+            row.sort_by(|a, b| self.node(*a).map(|n| n.pos[0]).unwrap_or(0.0).total_cmp(&self.node(*b).map(|n| n.pos[0]).unwrap_or(0.0)));
+            for (k, id) in row.into_iter().enumerate() {
+                if let Some(n) = self.node_mut(id) {
+                    n.pos = [x0 + k as f32 * 190.0, y0 + d as f32 * 70.0];
+                }
+            }
+        }
+    }
+
+    /// Splices `node` into the wire feeding input `slot` of `to`.
+    pub fn insert_into_wire(&mut self, node: NodeId, to: NodeId, slot: usize) -> Result<(), String> {
+        let up = self.node(to).and_then(|n| n.inputs.get(slot).copied().flatten()).ok_or("there is no wire there")?;
+        if self.node(node).is_none_or(|n| n.inputs.is_empty()) {
+            return Err("that node has no input".into());
+        }
+        self.connect(up, node, 0)?;
+        if let Err(e) = self.connect(node, to, slot) {
+            self.disconnect(node, 0);
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Nodes that read from `id`, as (node, slot).
@@ -351,6 +490,70 @@ mod tests {
         // ids are never reused after removal
         let n = g.add(kind("Box"), [0.0, 0.0]);
         assert!(n > t);
+    }
+
+    #[test]
+    fn copy_paste_keeps_internal_wires_only() {
+        let mut g = crate::examples::twisted_tower();
+        let ids: Vec<NodeId> = ["polyextrude1", "twist1"].iter().map(|n| g.find_by_name(n).unwrap().id).collect();
+        let clip = g.copy(&ids);
+        // the wire from box1 (not copied) is dropped; polyextrude1 -> twist1 stays
+        assert_eq!(clip.nodes[0].inputs, vec![None]);
+        let text = serde_json::to_string(&clip).unwrap();
+        let back: Clip = serde_json::from_str(&text).unwrap();
+        let new = g.paste(&back, [200.0, 0.0]);
+        assert_eq!(new.len(), 2);
+        let (a, b) = (g.node(new[0]).unwrap(), g.node(new[1]).unwrap());
+        assert_eq!(b.inputs, vec![Some(a.id)]);
+        assert_eq!((a.name.as_str(), b.name.as_str()), ("polyextrude2", "twist2"));
+        assert!(a.pos[0] > 150.0);
+        assert!(new.iter().all(|id| !ids.contains(id)));
+    }
+
+    #[test]
+    fn layout_rows_follow_the_wiring() {
+        let mut g = crate::examples::scattered_spheres();
+        for n in &mut g.nodes {
+            n.pos = [0.0, 0.0];
+        }
+        let ids: Vec<NodeId> = g.nodes.iter().map(|n| n.id).collect();
+        g.layout(&ids);
+        let y = |name: &str| g.find_by_name(name).unwrap().pos[1];
+        assert!(y("grid1") < y("mountain1") && y("mountain1") < y("scatter1"));
+        assert!(y("copytopoints1") < y("merge1") && y("merge1") < y("OUT"));
+        // nothing overlaps
+        for a in &g.nodes {
+            for b in &g.nodes {
+                assert!(a.id == b.id || a.pos != b.pos, "{} and {} overlap", a.name, b.name);
+            }
+        }
+    }
+
+    #[test]
+    fn insert_a_node_into_a_wire() {
+        let mut g = crate::examples::twisted_tower();
+        let tw = g.find_by_name("twist1").unwrap().id;
+        let up = g.node(tw).unwrap().inputs[0].unwrap();
+        let sub = g.add(kind("Subdivide"), [0.0, 0.0]);
+        g.insert_into_wire(sub, tw, 0).unwrap();
+        assert_eq!(g.node(sub).unwrap().inputs, vec![Some(up)]);
+        assert_eq!(g.node(tw).unwrap().inputs, vec![Some(sub)]);
+        let b = g.add(kind("Box"), [0.0, 0.0]);
+        assert!(g.insert_into_wire(b, tw, 0).is_err(), "a generator has no input");
+    }
+
+    #[test]
+    fn ids_are_shared_with_notes_and_boxes() {
+        let mut g = Graph::default();
+        let n = g.alloc_id();
+        g.notes.push(Note { id: n, pos: [0.0, 0.0], size: [100.0, 60.0], text: "hi".into() });
+        let b = g.add(kind("Box"), [0.0, 0.0]);
+        assert_ne!(n, b);
+        let json = crate::document::to_json(&g);
+        assert_eq!(crate::document::from_json(&json).unwrap(), g);
+        // older files without notes/boxes/colours still load
+        let old = r#"{"format":"procforge-network","version":1,"graph":{"nodes":[],"display":null,"next_id":0}}"#;
+        assert!(crate::document::from_json(old).unwrap().notes.is_empty());
     }
 
     #[test]
