@@ -44,6 +44,8 @@ pub struct App {
     frame_pending: bool,
 
     net: NetView,
+    /// Size of the network editor last frame.
+    net_size: egui::Vec2,
     wire_from: Option<NodeId>,
     tab_menu: Option<TabMenu>,
 
@@ -83,6 +85,7 @@ impl App {
             show_grid: true,
             frame_pending: true,
             net: NetView::default(),
+            net_size: egui::vec2(500.0, 400.0),
             wire_from: None,
             tab_menu: None,
             status: "Welcome to ProcForge. Press Tab over the network to add nodes.".into(),
@@ -472,9 +475,47 @@ impl App {
                         self.redo();
                     }
                     ui.separator();
-                    if ui.add_enabled(self.selected.is_some(), egui::Button::new("Delete node   Del")).clicked() {
+                    let has_sel = !self.selection().is_empty();
+                    if ui.add_enabled(has_sel, egui::Button::new("Copy   Ctrl+C")).clicked() {
+                        ui.close_menu();
+                        self.copy_selection(ui.ctx());
+                    }
+                    if ui.add_enabled(self.net.clip.is_some(), egui::Button::new("Paste   Ctrl+V")).clicked() {
+                        ui.close_menu();
+                        if let Some(t) = self.net.clip.clone() {
+                            self.paste_text(&t, None);
+                        }
+                    }
+                    if ui.add_enabled(has_sel, egui::Button::new("Duplicate   Ctrl+D")).clicked() {
+                        ui.close_menu();
+                        self.duplicate_selection();
+                    }
+                    if ui.button("Select all   Ctrl+A").clicked() {
+                        ui.close_menu();
+                        self.select_all();
+                    }
+                    if ui.add_enabled(has_sel || self.net.item.is_some(), egui::Button::new("Delete   Del")).clicked() {
                         ui.close_menu();
                         self.delete_selected();
+                    }
+                    ui.separator();
+                    if ui.button("Find node...   Ctrl+F").clicked() {
+                        ui.close_menu();
+                        self.net.find = Some(network::FindState { query: String::new(), focus: true });
+                    }
+                    if ui.button("Layout   L").clicked() {
+                        ui.close_menu();
+                        self.layout_selection();
+                    }
+                    if ui.button("Sticky note   N").clicked() {
+                        ui.close_menu();
+                        let p = self.free_spot();
+                        self.add_note(p);
+                    }
+                    if ui.button("Network box around selection   B").clicked() {
+                        ui.close_menu();
+                        let p = self.free_spot();
+                        self.add_box(p);
                     }
                     if ui.add_enabled(self.selected.is_some(), egui::Button::new("Set display flag")).clicked() {
                         ui.close_menu();
@@ -521,6 +562,8 @@ impl App {
                     ui.separator();
                     ui.label("Network: Tab or right-click to add nodes");
                     ui.label("Drag from a node's bottom port to an input to wire");
+                    ui.label("Drag on empty space to box-select; Alt or middle drag to pan");
+                    ui.label("Drop an unwired node on a wire to insert it");
                     ui.label("Left strip = bypass, right strip = display flag");
                     ui.label("Viewport: drag orbit, Shift/middle drag pan, wheel zoom");
                 });
@@ -528,14 +571,35 @@ impl App {
         });
     }
 
+    /// Deletes every selected node, or the selected sticky note / network box.
     pub(crate) fn delete_selected(&mut self) {
-        if let Some(id) = self.selected.take() {
-            if let Some(n) = self.graph.node(id) {
-                self.status = format!("Deleted {}", n.name);
+        match self.net.item.take() {
+            Some(network::Item::Note(id)) => {
+                self.graph.notes.retain(|n| n.id != id);
+                self.status = "Deleted the note".into();
+                return;
             }
-            self.graph.remove(id);
-            self.cooker.prune(&self.graph);
+            Some(network::Item::Box(id)) => {
+                self.graph.boxes.retain(|b| b.id != id);
+                self.status = "Deleted the network box (its nodes stay)".into();
+                return;
+            }
+            None => {}
         }
+        let ids = self.selection();
+        if ids.is_empty() {
+            return;
+        }
+        self.status = match ids.as_slice() {
+            [one] => format!("Deleted {}", self.graph.node(*one).map(|n| n.name.clone()).unwrap_or_default()),
+            many => format!("Deleted {} nodes", many.len()),
+        };
+        for id in ids {
+            self.graph.remove(id);
+        }
+        self.selected = None;
+        self.net.multi.clear();
+        self.cooker.prune(&self.graph);
     }
 
     fn status_bar(&mut self, ctx: &egui::Context, display: &Option<CookResult>) {

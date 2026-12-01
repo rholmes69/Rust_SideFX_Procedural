@@ -176,7 +176,45 @@ fn kind_ui(ui: &mut Ui, kind: &mut NodeKind) {
 }
 
 impl App {
+    /// Editor for a selected sticky note or network box.
+    fn item_ui(&mut self, ui: &mut Ui, item: super::network::Item) {
+        use super::network::{Item, SWATCHES};
+        ui.add_space(4.0);
+        match item {
+            Item::Note(id) => {
+                ui.label(RichText::new("Sticky note").heading().strong());
+                if let Some(n) = self.graph.notes.iter_mut().find(|n| n.id == id) {
+                    ui.add(egui::TextEdit::multiline(&mut n.text).desired_rows(6).desired_width(f32::INFINITY));
+                }
+            }
+            Item::Box(id) => {
+                ui.label(RichText::new("Network box").heading().strong());
+                if let Some(b) = self.graph.boxes.iter_mut().find(|b| b.id == id) {
+                    ui.horizontal(|ui| {
+                        ui.label("Title");
+                        ui.text_edit_singleline(&mut b.title);
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Colour");
+                        for (name, c) in SWATCHES {
+                            let col = Color32::from_rgb(c[0], c[1], c[2]);
+                            if ui.add(egui::Button::new(RichText::new(*name).color(Color32::WHITE)).fill(col)).clicked() {
+                                b.color = *c;
+                            }
+                        }
+                    });
+                    ui.label(RichText::new("Drag the title bar to move the box and everything inside it.").weak());
+                }
+            }
+        }
+        ui.label(RichText::new("Del deletes it.").weak());
+    }
+
     pub(super) fn params_ui(&mut self, ui: &mut Ui) {
+        if let Some(item) = self.net.item {
+            self.item_ui(ui, item);
+            return;
+        }
         let Some(id) = self.selected.filter(|id| self.graph.node(*id).is_some()) else {
             ui.add_space(8.0);
             ui.label(RichText::new("Parameters").heading());

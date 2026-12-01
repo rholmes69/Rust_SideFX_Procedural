@@ -49,7 +49,7 @@ The **AI Copilot** panel (left; toggle with Ctrl+Space) builds and edits the net
 
 | Where | Action |
 |---|---|
-| Network | Tab / right-click: add node · drag: move node or pan · wheel: zoom · Del: delete · F: frame |
+| Network | Tab / right-click: add node · drag a node: move (all selected) · drag empty space: box select · Alt+drag or middle drag: pan · wheel: zoom · Ctrl/Shift+click: add to selection · Del: delete · F: frame · L: layout · N: sticky note · B: network box · Ctrl+C / Ctrl+V / Ctrl+D: copy, paste, duplicate · Ctrl+F: find · drop an unwired node on a wire to insert it |
 | Viewport | drag: orbit · Shift+drag or middle-drag: pan · wheel or right-drag: zoom · F frame · H home · W wire · P points · G grid |
 | Anywhere | Ctrl+N new · Ctrl+O open · Ctrl+S save · Ctrl+Shift+S save as · Ctrl+Z undo · Ctrl+Y redo |
 
