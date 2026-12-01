@@ -1,34 +1,132 @@
-//! Parameter editor for the selected node.
+//! Parameter editor for the selected node. Any number parameter (or one component of a
+//! vector) can hold an expression: right-click its label.
 
 use super::App;
+use crate::graph::read_param;
 use crate::nodes::{Inputs, NodeKind};
-use eframe::egui::{self, Color32, DragValue, RichText, Ui};
+use eframe::egui::{self, Color32, DragValue, RichText, Sense, Ui};
+use std::collections::BTreeMap;
 
-fn f32_row(ui: &mut Ui, label: &str, v: &mut f32, speed: f64, range: std::ops::RangeInclusive<f32>) {
-    ui.label(label);
-    ui.add(DragValue::new(v).speed(speed).range(range).max_decimals(4));
-    ui.end_row();
+/// What the rows need besides the value itself.
+struct P<'a> {
+    exprs: &'a mut BTreeMap<String, String>,
+    node: &'a str,
+    /// Copied parameter reference (`ch("../node/key")`).
+    clip: &'a mut Option<String>,
+    /// Parameters with expressions evaluated, for showing the result.
+    values: &'a serde_json::Value,
 }
 
-fn u32_row(ui: &mut Ui, label: &str, v: &mut u32, range: std::ops::RangeInclusive<u32>) {
-    ui.label(label);
-    ui.add(DragValue::new(v).speed(0.1).range(range));
-    ui.end_row();
+const EXPR_BG: Color32 = Color32::from_rgb(38, 66, 48);
+
+fn fmt_num(v: f32) -> String {
+    let s = format!("{v:.4}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() || s == "-" {
+        "0".into()
+    } else {
+        s.to_string()
+    }
 }
 
-fn vec3_row(ui: &mut Ui, label: &str, v: &mut [f32; 3], speed: f64) {
-    ui.label(label);
+/// The row label, with a right-click menu to add / remove expressions and copy / paste
+/// references for each of `keys` (one per component).
+fn label_menu(ui: &mut Ui, p: &mut P, label: &str, keys: &[(String, &str)], current: &[f32]) {
+    let has = keys.iter().any(|(k, _)| p.exprs.contains_key(k));
+    let text = if has { RichText::new(label).color(Color32::from_rgb(150, 220, 160)) } else { RichText::new(label) };
+    let r = ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_text("Right-click: expressions and references");
+    r.context_menu(|ui| {
+        for (i, (key, comp)) in keys.iter().enumerate() {
+            let suffix = if comp.is_empty() { String::new() } else { format!(" ({comp})") };
+            if p.exprs.contains_key(key) {
+                if ui.button(format!("Remove expression{suffix}")).clicked() {
+                    p.exprs.remove(key);
+                    ui.close_menu();
+                }
+            } else if ui.button(format!("Add expression{suffix}")).clicked() {
+                p.exprs.insert(key.clone(), fmt_num(current[i]));
+                ui.close_menu();
+            }
+            if ui.button(format!("Copy reference{suffix}")).clicked() {
+                let r = format!("ch(\"../{}/{key}\")", p.node);
+                ui.ctx().copy_text(r.clone());
+                *p.clip = Some(r);
+                ui.close_menu();
+            }
+            if let Some(c) = p.clip.clone() {
+                if ui.button(format!("Paste reference{suffix}")).on_hover_text(&c).clicked() {
+                    p.exprs.insert(key.clone(), c);
+                    ui.close_menu();
+                }
+            }
+            if keys.len() > 1 && i + 1 < keys.len() {
+                ui.separator();
+            }
+        }
+    });
+}
+
+/// Shows the expression editor for `key` if it has one; returns false otherwise.
+fn expr_field(ui: &mut Ui, p: &mut P, key: &str, width: f32) -> bool {
+    let shown = read_param(p.values, key);
+    let Some(src) = p.exprs.get_mut(key) else { return false };
+    ui.add(egui::TextEdit::singleline(src).desired_width(width).font(egui::TextStyle::Monospace).background_color(EXPR_BG));
+    if let Some(v) = shown {
+        ui.label(RichText::new(format!("= {}", fmt_num(v))).small().weak());
+    }
+    true
+}
+
+fn f32_row(ui: &mut Ui, p: &mut P, key: &str, label: &str, v: &mut f32, speed: f64, range: std::ops::RangeInclusive<f32>) {
+    label_menu(ui, p, label, &[(key.to_string(), "")], &[*v]);
     ui.horizontal(|ui| {
-        for (c, axis) in v.iter_mut().zip(["x", "y", "z"]) {
-            ui.add(DragValue::new(c).speed(speed).max_decimals(3).prefix(format!("{axis} ")));
+        if !expr_field(ui, p, key, 170.0) {
+            ui.add(DragValue::new(v).speed(speed).range(range).max_decimals(4));
         }
     });
     ui.end_row();
 }
 
+fn u32_row(ui: &mut Ui, p: &mut P, key: &str, label: &str, v: &mut u32, range: std::ops::RangeInclusive<u32>) {
+    label_menu(ui, p, label, &[(key.to_string(), "")], &[*v as f32]);
+    ui.horizontal(|ui| {
+        if !expr_field(ui, p, key, 170.0) {
+            ui.add(DragValue::new(v).speed(0.1).range(range));
+        }
+    });
+    ui.end_row();
+}
+
+fn vecn_row(ui: &mut Ui, p: &mut P, key: &str, label: &str, v: &mut [f32], axes: &[&str], speed: f64) {
+    let keys: Vec<(String, &str)> = axes.iter().map(|a| (format!("{key}.{a}"), *a)).collect();
+    label_menu(ui, p, label, &keys, v);
+    ui.horizontal(|ui| {
+        for ((c, axis), (k, _)) in v.iter_mut().zip(axes).zip(&keys) {
+            if !expr_field(ui, p, k, 80.0) {
+                ui.add(DragValue::new(c).speed(speed).max_decimals(3).prefix(format!("{axis} ")));
+            }
+        }
+    });
+    ui.end_row();
+}
+
+fn vec3_row(ui: &mut Ui, p: &mut P, key: &str, label: &str, v: &mut [f32; 3], speed: f64) {
+    vecn_row(ui, p, key, label, v, &["x", "y", "z"], speed);
+}
+
 fn bool_row(ui: &mut Ui, label: &str, v: &mut bool) {
     ui.label(label);
     ui.checkbox(v, "");
+    ui.end_row();
+}
+
+fn text_row(ui: &mut Ui, label: &str, v: &mut String, mono: bool) {
+    ui.label(label);
+    let mut te = egui::TextEdit::singleline(v).desired_width(240.0);
+    if mono {
+        te = te.font(egui::TextStyle::Monospace);
+    }
+    ui.add(te);
     ui.end_row();
 }
 
@@ -44,57 +142,52 @@ fn color_row(ui: &mut Ui, label: &str, c: &mut [f32; 3]) {
 }
 
 /// Draws the widgets for one node's parameters.
-fn kind_ui(ui: &mut Ui, kind: &mut NodeKind) {
+fn kind_ui(ui: &mut Ui, kind: &mut NodeKind, p: &mut P) {
     use NodeKind::*;
     match kind {
         Box { size, center, divisions } => {
-            vec3_row(ui, "Size", size, 0.01);
-            vec3_row(ui, "Center", center, 0.01);
-            u32_row(ui, "Divisions", divisions, 1..=64);
+            vec3_row(ui, p, "size", "Size", size, 0.01);
+            vec3_row(ui, p, "center", "Center", center, 0.01);
+            u32_row(ui, p, "divisions", "Divisions", divisions, 1..=64);
         }
         Sphere { radius, center, rows, cols } => {
-            f32_row(ui, "Radius", radius, 0.01, 0.001..=1000.0);
-            vec3_row(ui, "Center", center, 0.01);
-            u32_row(ui, "Rows", rows, 2..=512);
-            u32_row(ui, "Columns", cols, 3..=1024);
+            f32_row(ui, p, "radius", "Radius", radius, 0.01, 0.001..=1000.0);
+            vec3_row(ui, p, "center", "Center", center, 0.01);
+            u32_row(ui, p, "rows", "Rows", rows, 2..=512);
+            u32_row(ui, p, "cols", "Columns", cols, 3..=1024);
         }
         Tube { radius_bottom, radius_top, height, center, cols, rows, caps } => {
-            f32_row(ui, "Bottom radius", radius_bottom, 0.01, 0.0..=1000.0);
-            f32_row(ui, "Top radius", radius_top, 0.01, 0.0..=1000.0);
-            f32_row(ui, "Height", height, 0.01, 0.001..=1000.0);
-            vec3_row(ui, "Center", center, 0.01);
-            u32_row(ui, "Columns", cols, 3..=1024);
-            u32_row(ui, "Rows", rows, 1..=512);
+            f32_row(ui, p, "radius_bottom", "Bottom radius", radius_bottom, 0.01, 0.0..=1000.0);
+            f32_row(ui, p, "radius_top", "Top radius", radius_top, 0.01, 0.0..=1000.0);
+            f32_row(ui, p, "height", "Height", height, 0.01, 0.001..=1000.0);
+            vec3_row(ui, p, "center", "Center", center, 0.01);
+            u32_row(ui, p, "cols", "Columns", cols, 3..=1024);
+            u32_row(ui, p, "rows", "Rows", rows, 1..=512);
             bool_row(ui, "End caps", caps);
         }
         Torus { radius_major, radius_minor, center, rows, cols } => {
-            f32_row(ui, "Ring radius", radius_major, 0.01, 0.001..=1000.0);
-            f32_row(ui, "Tube radius", radius_minor, 0.01, 0.001..=1000.0);
-            vec3_row(ui, "Center", center, 0.01);
-            u32_row(ui, "Rows", rows, 3..=512);
-            u32_row(ui, "Columns", cols, 3..=1024);
+            f32_row(ui, p, "radius_major", "Ring radius", radius_major, 0.01, 0.001..=1000.0);
+            f32_row(ui, p, "radius_minor", "Tube radius", radius_minor, 0.01, 0.001..=1000.0);
+            vec3_row(ui, p, "center", "Center", center, 0.01);
+            u32_row(ui, p, "rows", "Rows", rows, 3..=512);
+            u32_row(ui, p, "cols", "Columns", cols, 3..=1024);
         }
         Grid { size, center, rows, cols } => {
-            ui.label("Size");
-            ui.horizontal(|ui| {
-                ui.add(DragValue::new(&mut size[0]).speed(0.01).range(0.001..=10000.0).prefix("x "));
-                ui.add(DragValue::new(&mut size[1]).speed(0.01).range(0.001..=10000.0).prefix("z "));
-            });
-            ui.end_row();
-            vec3_row(ui, "Center", center, 0.01);
-            u32_row(ui, "Rows", rows, 1..=1024);
-            u32_row(ui, "Columns", cols, 1..=1024);
+            vecn_row(ui, p, "size", "Size", size, &["x", "y"], 0.01);
+            vec3_row(ui, p, "center", "Center", center, 0.01);
+            u32_row(ui, p, "rows", "Rows", rows, 1..=1024);
+            u32_row(ui, p, "cols", "Columns", cols, 1..=1024);
         }
         Circle { radius, divisions, center } => {
-            f32_row(ui, "Radius", radius, 0.01, 0.001..=1000.0);
-            u32_row(ui, "Divisions", divisions, 3..=1024);
-            vec3_row(ui, "Center", center, 0.01);
+            f32_row(ui, p, "radius", "Radius", radius, 0.01, 0.001..=1000.0);
+            u32_row(ui, p, "divisions", "Divisions", divisions, 3..=1024);
+            vec3_row(ui, p, "center", "Center", center, 0.01);
         }
         Line { origin, direction, length, points } => {
-            vec3_row(ui, "Origin", origin, 0.01);
-            vec3_row(ui, "Direction", direction, 0.01);
-            f32_row(ui, "Length", length, 0.01, 0.0..=10000.0);
-            u32_row(ui, "Points", points, 2..=100_000);
+            vec3_row(ui, p, "origin", "Origin", origin, 0.01);
+            vec3_row(ui, p, "direction", "Direction", direction, 0.01);
+            f32_row(ui, p, "length", "Length", length, 0.01, 0.0..=10000.0);
+            u32_row(ui, p, "points", "Points", points, 2..=100_000);
         }
         File { path, reload } => {
             ui.label("File");
@@ -114,29 +207,29 @@ fn kind_ui(ui: &mut Ui, kind: &mut NodeKind) {
             ui.end_row();
         }
         Transform { translate, rotate, scale, uniform } => {
-            vec3_row(ui, "Translate", translate, 0.01);
-            vec3_row(ui, "Rotate", rotate, 0.5);
-            vec3_row(ui, "Scale", scale, 0.01);
-            f32_row(ui, "Uniform scale", uniform, 0.01, -1000.0..=1000.0);
+            vec3_row(ui, p, "translate", "Translate", translate, 0.01);
+            vec3_row(ui, p, "rotate", "Rotate", rotate, 0.5);
+            vec3_row(ui, p, "scale", "Scale", scale, 0.01);
+            f32_row(ui, p, "uniform", "Uniform scale", uniform, 0.01, -1000.0..=1000.0);
         }
         Mountain { height, frequency, offset, octaves, seed } => {
-            f32_row(ui, "Height", height, 0.005, -100.0..=100.0);
-            f32_row(ui, "Frequency", frequency, 0.01, 0.0..=1000.0);
-            vec3_row(ui, "Offset", offset, 0.01);
-            u32_row(ui, "Octaves", octaves, 1..=8);
-            u32_row(ui, "Seed", seed, 0..=u32::MAX);
+            f32_row(ui, p, "height", "Height", height, 0.005, -100.0..=100.0);
+            f32_row(ui, p, "frequency", "Frequency", frequency, 0.01, 0.0..=1000.0);
+            vec3_row(ui, p, "offset", "Offset", offset, 0.01);
+            u32_row(ui, p, "octaves", "Octaves", octaves, 1..=8);
+            u32_row(ui, p, "seed", "Seed", seed, 0..=u32::MAX);
         }
-        Twist { angle } => f32_row(ui, "Angle", angle, 0.5, -3600.0..=3600.0),
-        Subdivide { iterations } => u32_row(ui, "Iterations", iterations, 0..=6),
+        Twist { angle } => f32_row(ui, p, "angle", "Angle", angle, 0.5, -3600.0..=3600.0),
+        Subdivide { iterations } => u32_row(ui, p, "iterations", "Iterations", iterations, 0..=6),
         PolyExtrude { distance, inset, output_back } => {
-            f32_row(ui, "Distance", distance, 0.005, -100.0..=100.0);
-            f32_row(ui, "Inset", inset, 0.005, 0.0..=0.99);
+            f32_row(ui, p, "distance", "Distance", distance, 0.005, -100.0..=100.0);
+            f32_row(ui, p, "inset", "Inset", inset, 0.005, 0.0..=0.99);
             bool_row(ui, "Output back", output_back);
         }
         Color { color, random, seed } => {
             bool_row(ui, "Random per polygon", random);
             if *random {
-                u32_row(ui, "Seed", seed, 0..=u32::MAX);
+                u32_row(ui, p, "seed", "Seed", seed, 0..=u32::MAX);
             } else {
                 color_row(ui, "Color", color);
             }
@@ -151,53 +244,56 @@ fn kind_ui(ui: &mut Ui, kind: &mut NodeKind) {
             ui.end_row();
             bool_row(ui, "Keep original", keep_original);
         }
-        Fuse { distance } => f32_row(ui, "Distance", distance, 0.0005, 0.0..=100.0),
+        Fuse { distance } => f32_row(ui, p, "distance", "Distance", distance, 0.0005, 0.0..=100.0),
         AttribCreate { name, vector, value } => {
-            ui.label("Name");
-            ui.text_edit_singleline(name);
-            ui.end_row();
+            text_row(ui, "Name", name, false);
             bool_row(ui, "Vector", vector);
             if *vector {
-                vec3_row(ui, "Value", value, 0.01);
+                vec3_row(ui, p, "value", "Value", value, 0.01);
             } else {
-                f32_row(ui, "Value", &mut value[0], 0.01, -1.0e6..=1.0e6);
+                f32_row(ui, p, "value.x", "Value", &mut value[0], 0.01, -1.0e6..=1.0e6);
             }
         }
         AttribRandomize { name, vector, min, max, seed } => {
-            ui.label("Name");
-            ui.text_edit_singleline(name);
-            ui.end_row();
+            text_row(ui, "Name", name, false);
             bool_row(ui, "Vector", vector);
             if *vector {
-                vec3_row(ui, "Min", min, 0.01);
-                vec3_row(ui, "Max", max, 0.01);
+                vec3_row(ui, p, "min", "Min", min, 0.01);
+                vec3_row(ui, p, "max", "Max", max, 0.01);
             } else {
-                f32_row(ui, "Min", &mut min[0], 0.01, -1.0e6..=1.0e6);
-                f32_row(ui, "Max", &mut max[0], 0.01, -1.0e6..=1.0e6);
+                f32_row(ui, p, "min.x", "Min", &mut min[0], 0.01, -1.0e6..=1.0e6);
+                f32_row(ui, p, "max.x", "Max", &mut max[0], 0.01, -1.0e6..=1.0e6);
             }
-            u32_row(ui, "Seed", seed, 0..=u32::MAX);
+            u32_row(ui, p, "seed", "Seed", seed, 0..=u32::MAX);
+        }
+        PointExpression { target, expr } => {
+            text_row(ui, "Target", target, true);
+            text_row(ui, "Expression", expr, true);
+            ui.label("");
+            ui.label(RichText::new("$PT point number, $NPT count, $TX/$TY/$TZ position, @name attribute, $F frame").small().weak());
+            ui.end_row();
         }
         Reverse | Merge | Null | Normal => {
             ui.label(RichText::new("No parameters").weak());
             ui.end_row();
         }
         Scatter { count, seed } => {
-            u32_row(ui, "Count", count, 0..=1_000_000);
-            u32_row(ui, "Seed", seed, 0..=u32::MAX);
+            u32_row(ui, p, "count", "Count", count, 0..=1_000_000);
+            u32_row(ui, p, "seed", "Seed", seed, 0..=u32::MAX);
         }
         CopyToPoints { scale, scale_jitter, seed, align } => {
-            f32_row(ui, "Scale", scale, 0.01, 0.0..=1000.0);
-            f32_row(ui, "Scale jitter", scale_jitter, 0.01, 0.0..=1.0);
-            u32_row(ui, "Seed", seed, 0..=u32::MAX);
+            f32_row(ui, p, "scale", "Scale", scale, 0.01, 0.0..=1000.0);
+            f32_row(ui, p, "scale_jitter", "Scale jitter", scale_jitter, 0.01, 0.0..=1.0);
+            u32_row(ui, p, "seed", "Seed", seed, 0..=u32::MAX);
             bool_row(ui, "Align to N", align);
         }
         CopyTransform { copies, translate, rotate, scale } => {
-            u32_row(ui, "Copies", copies, 0..=10_000);
-            vec3_row(ui, "Translate", translate, 0.01);
-            vec3_row(ui, "Rotate", rotate, 0.5);
-            f32_row(ui, "Scale", scale, 0.005, 0.01..=100.0);
+            u32_row(ui, p, "copies", "Copies", copies, 0..=10_000);
+            vec3_row(ui, p, "translate", "Translate", translate, 0.01);
+            vec3_row(ui, p, "rotate", "Rotate", rotate, 0.5);
+            f32_row(ui, p, "scale", "Scale", scale, 0.005, 0.01..=100.0);
         }
-        Switch { index } => u32_row(ui, "Select input", index, 0..=64),
+        Switch { index } => u32_row(ui, p, "index", "Select input", index, 0..=64),
     }
 }
 
@@ -277,10 +373,18 @@ impl App {
             }
         });
         ui.separator();
+        // parameters with expressions evaluated (shown next to each expression)
+        let evaluated = self.graph.effective_kind(id, self.cooker.frame, &std::cell::Cell::new(false));
+        let values = evaluated.as_ref().ok().and_then(|k| serde_json::to_value(k).ok()).unwrap_or(serde_json::Value::Null);
+        if let Err(e) = &evaluated {
+            ui.colored_label(Color32::from_rgb(240, 110, 100), format!("Expression error: {e}"));
+        }
         egui::ScrollArea::vertical().auto_shrink([false, true]).max_height((ui.available_height() - 48.0).max(60.0)).show(ui, |ui| {
             let node = self.graph.node_mut(id).unwrap();
+            let crate::graph::Node { kind, exprs, name, .. } = node;
+            let mut p = P { exprs, node: name.as_str(), clip: &mut self.param_clip, values: &values };
             egui::Grid::new(("params", id)).num_columns(2).spacing([12.0, 6.0]).striped(true).show(ui, |ui| {
-                kind_ui(ui, &mut node.kind);
+                kind_ui(ui, kind, &mut p);
             });
         });
         ui.separator();

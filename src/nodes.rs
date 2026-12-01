@@ -31,6 +31,8 @@ pub enum NodeKind {
     Normal,
     AttribCreate { name: String, vector: bool, value: [f32; 3] },
     AttribRandomize { name: String, vector: bool, min: [f32; 3], max: [f32; 3], seed: u32 },
+    /// Per-point expression: sets `target` ("P.y", "pscale", "N.x", a new attribute) on every point.
+    PointExpression { target: String, expr: String },
     Scatter { count: u32, seed: u32 },
     CopyToPoints {
         scale: f32,
@@ -82,6 +84,7 @@ impl NodeKind {
             Normal,
             AttribCreate { name: "pscale".into(), vector: false, value: [1.0, 0.0, 0.0] },
             AttribRandomize { name: "pscale".into(), vector: false, min: [0.5; 3], max: [1.5; 3], seed: 0 },
+            PointExpression { target: "P.y".into(), expr: "@P.y + 0.2 * sin($TX * 4)".into() },
             Scatter { count: 100, seed: 0 },
             CopyToPoints { scale: 1.0, scale_jitter: 0.0, seed: 0, align: true },
             CopyTransform { copies: 5, translate: [1.0, 0.0, 0.0], rotate: [0.0; 3], scale: 1.0 },
@@ -119,6 +122,7 @@ impl NodeKind {
             Normal => "Normal",
             AttribCreate { .. } => "AttribCreate",
             AttribRandomize { .. } => "AttribRandomize",
+            PointExpression { .. } => "PointExpression",
             Scatter { .. } => "Scatter",
             CopyToPoints { .. } => "CopyToPoints",
             CopyTransform { .. } => "CopyTransform",
@@ -133,7 +137,7 @@ impl NodeKind {
         match self {
             Box { .. } | Sphere { .. } | Tube { .. } | Torus { .. } | Grid { .. } | Circle { .. } | Line { .. } | File { .. } => "Generate",
             Scatter { .. } | CopyToPoints { .. } | CopyTransform { .. } => "Copy",
-            Normal | AttribCreate { .. } | AttribRandomize { .. } => "Attribute",
+            Normal | AttribCreate { .. } | AttribRandomize { .. } | PointExpression { .. } => "Attribute",
             Merge | Switch { .. } | Null => "Combine",
             _ => "Modify",
         }
@@ -162,6 +166,7 @@ impl NodeKind {
             Normal => "Computes point normals into the N attribute",
             AttribCreate { .. } => "Sets a point attribute to a constant",
             AttribRandomize { .. } => "Random point attribute values between min and max",
+            PointExpression { .. } => "Sets P, a component or an attribute on every point from an expression ($PT, $TX, @attr)",
             Scatter { .. } => "Random points on the surface (with N and pscale)",
             CopyToPoints { .. } => "Copies input 1 onto the points of input 2, using their pscale and N",
             CopyTransform { .. } => "Makes copies with a cumulative transform",
@@ -179,6 +184,11 @@ impl NodeKind {
             Merge | Switch { .. } => Inputs::Variadic,
             _ => Inputs::Fixed(&["Input"]),
         }
+    }
+
+    /// Does the node read the frame by itself (not through a parameter expression)?
+    pub fn uses_time(&self) -> bool {
+        matches!(self, NodeKind::PointExpression { expr, .. } if crate::expr::uses_time(expr))
     }
 
     /// Hash of anything outside the parameters that changes the result
@@ -200,8 +210,14 @@ fn input<'a>(inputs: &'a [Option<Arc<Geo>>], i: usize) -> Result<&'a Geo, String
     inputs.get(i).and_then(|g| g.as_deref()).ok_or_else(|| format!("input {} is not connected", i + 1))
 }
 
-/// Runs one node.
+/// Runs one node at frame 1.
+#[cfg(test)]
 pub fn cook(kind: &NodeKind, inputs: &[Option<Arc<Geo>>]) -> Result<Geo, String> {
+    cook_at(kind, inputs, 1.0)
+}
+
+/// Runs one node at a frame (only per-point expressions read it directly).
+pub fn cook_at(kind: &NodeKind, inputs: &[Option<Arc<Geo>>], frame: f32) -> Result<Geo, String> {
     use NodeKind::*;
     let g = match kind {
         Box { size, center, divisions } => prims::make_box(v3(*size), v3(*center), *divisions),
@@ -262,6 +278,7 @@ pub fn cook(kind: &NodeKind, inputs: &[Option<Arc<Geo>>]) -> Result<Geo, String>
         Normal => ops::compute_normals(input(inputs, 0)?),
         AttribCreate { name, vector, value } => ops::attrib_create(input(inputs, 0)?, name, *vector, v3(*value))?,
         AttribRandomize { name, vector, min, max, seed } => ops::attrib_randomize(input(inputs, 0)?, name, *vector, v3(*min), v3(*max), *seed)?,
+        PointExpression { target, expr } => ops::point_expression(input(inputs, 0)?, target, expr, frame)?,
         Scatter { count, seed } => ops::scatter(input(inputs, 0)?, *count, *seed)?,
         CopyToPoints { scale, scale_jitter, seed, align } => ops::copy_to_points(input(inputs, 0)?, input(inputs, 1)?, *scale, *scale_jitter, *seed, *align)?,
         CopyTransform { copies, translate, rotate, scale } => ops::copy_transform(input(inputs, 0)?, *copies, v3(*translate), v3(*rotate), *scale)?,

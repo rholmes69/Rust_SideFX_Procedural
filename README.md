@@ -15,11 +15,11 @@ ProcForge is an independent, original project.
   bottom port to another node's input to wire them, and drop a wire on empty space to
   add a node that's already connected. Click the **right strip** of a node to set the
   display flag and the **left strip** to bypass it.
-- **26 node types**
+- **27 node types**
   - Generate: Box, Sphere, Tube (cylinder/cone), Torus, Grid, Circle, Line, File (OBJ/STL)
   - Modify: Transform, Mountain (fractal noise), Twist, Subdivide (Catmull-Clark),
     PolyExtrude, Color, Mirror, Fuse, Reverse
-  - Attribute: Normal, Attribute Create, Attribute Randomize
+  - Attribute: Normal, Attribute Create, Attribute Randomize, Point Expression
   - Copy: Scatter (writes `N` and `pscale`), Copy to Points (scales by `pscale`, aligns to `N`), Copy and Transform
   - Combine: Merge, Switch, Null
 - **Cooking with a cache**: only nodes whose parameters or inputs changed re-cook. Errors
@@ -28,6 +28,11 @@ ProcForge is an independent, original project.
   attributes) flow through the network; the **Spreadsheet** tab lists the selected node's points or
   primitives, sorts by any column and highlights the clicked row in the viewport. (Subdivide and
   PolyExtrude rebuild topology and drop point attributes.)
+- **Expressions**: right-click a parameter label to give it (or one component, like `size.y`)
+  an expression: `2 * sin($F * 0.1)`, `ch("../box1/size.y") / 2`, `rand(7) > 0.5 ? 1 : 2`.
+  Functions include sin, cos, sqrt, abs, min, max, clamp, lerp, fit, rand and noise; `$F` is the
+  frame and `$T` seconds. *Copy reference* / *Paste reference* link parameters across nodes. The
+  **PointExpression** node evaluates per point with `$PT`, `$NPT`, `$TX/$TY/$TZ` and `@attr`.
 - **Viewport**: shaded OpenGL view with smooth/hard edges, wireframe and point overlays,
   a ground grid, frame (F) and home (H).
 - **Files**: `.procforge` network files (versioned JSON, saved atomically), OBJ/STL import
