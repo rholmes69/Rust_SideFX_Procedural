@@ -392,6 +392,9 @@ impl App {
                 AppAction::Frame => self.frame_pending = true,
                 AppAction::Undo => self.undo(),
                 AppAction::Redo => self.redo(),
+                AppAction::SetFrame(f) => self.set_frame(f),
+                AppAction::Play => self.play.playing = true,
+                AppAction::Stop => self.play.playing = false,
             }
         }
         // a freshly built model: show all of it

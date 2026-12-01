@@ -50,6 +50,7 @@ impl App {
         });
 
         let rect = ui.available_rect_before_wrap();
+        self.viewport_rect = rect;
         let resp = ui.interact(rect, Id::new("viewport"), Sense::click_and_drag());
 
         if self.frame_pending && display.is_some() {
@@ -120,7 +121,10 @@ impl App {
         // clip to the viewport so the GL clear can't paint over the toolbar
         ui.painter_at(rect).add(egui::PaintCallback { rect, callback: Arc::new(cb) });
 
-        // overlays
+        // overlays (hidden while the flipbook records)
+        if self.flip.is_some() {
+            return;
+        }
         let painter = ui.painter_at(rect);
         let name = self.graph.display.and_then(|d| self.graph.node(d)).map(|n| n.name.clone());
         let hud = match (&name, display) {

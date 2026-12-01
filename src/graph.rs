@@ -29,6 +29,96 @@ pub struct Node {
     /// Parameter expressions by key ("radius", "size.y"); they override the stored value.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub exprs: BTreeMap<String, String>,
+    /// Keyframed parameters by key; an expression on the same key wins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keys: BTreeMap<String, Vec<Key>>,
+}
+
+/// How a keyframe eases into the next one.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Interp {
+    Linear,
+    #[default]
+    Smooth,
+    Constant,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Key {
+    pub frame: f32,
+    pub value: f32,
+    #[serde(default)]
+    pub interp: Interp,
+}
+
+/// Value of an animation channel at `frame` (keys sorted by frame). Holds the first and
+/// last values outside the keyed range; Smooth uses Catmull-Rom tangents.
+pub fn eval_keys(keys: &[Key], frame: f32) -> Option<f32> {
+    let first = keys.first()?;
+    let last = keys.last()?;
+    if frame <= first.frame {
+        return Some(first.value);
+    }
+    if frame >= last.frame {
+        return Some(last.value);
+    }
+    let i = keys.windows(2).position(|w| frame >= w[0].frame && frame < w[1].frame)?;
+    let (a, b) = (keys[i], keys[i + 1]);
+    let span = (b.frame - a.frame).max(1e-6);
+    let t = (frame - a.frame) / span;
+    Some(match a.interp {
+        Interp::Constant => a.value,
+        Interp::Linear => a.value + (b.value - a.value) * t,
+        Interp::Smooth => {
+            // tangents (per frame) from the neighbours; flat at the ends
+            let slope = |j: usize| -> f32 {
+                if j == 0 || j + 1 >= keys.len() {
+                    0.0
+                } else {
+                    (keys[j + 1].value - keys[j - 1].value) / (keys[j + 1].frame - keys[j - 1].frame).max(1e-6)
+                }
+            };
+            let (m0, m1) = (slope(i) * span, slope(i + 1) * span);
+            let (t2, t3) = (t * t, t * t * t);
+            (2.0 * t3 - 3.0 * t2 + 1.0) * a.value + (t3 - 2.0 * t2 + t) * m0 + (-2.0 * t3 + 3.0 * t2) * b.value + (t3 - t2) * m1
+        }
+    })
+}
+
+/// Adds or replaces the key at `frame`, keeping keys sorted.
+pub fn set_key(keys: &mut Vec<Key>, frame: f32, value: f32, interp: Interp) {
+    match keys.iter_mut().find(|k| (k.frame - frame).abs() < 1e-3) {
+        Some(k) => {
+            k.value = value;
+            k.interp = interp;
+        }
+        None => {
+            keys.push(Key { frame, value, interp });
+            keys.sort_by(|a, b| a.frame.total_cmp(&b.frame));
+        }
+    }
+}
+
+/// Writes a number into a node's JSON at "radius" / "size.y", matching the stored type.
+fn write_param(v: &mut serde_json::Value, key: &str, x: f32, type_name: &str) -> Result<(), String> {
+    let (field, comp) = split_key(key);
+    let slot = v.get_mut(field).ok_or_else(|| format!("{type_name} has no parameter '{field}'"))?;
+    let target = match (slot.is_array(), comp) {
+        (true, Some(i)) => slot.get_mut(i).ok_or_else(|| format!("{key}: no such component"))?,
+        (true, None) => return Err(format!("{key}: pick a component, like {field}.x")),
+        (false, _) => slot,
+    };
+    *target = if target.is_u64() {
+        serde_json::json!(x.round().max(0.0) as u64)
+    } else if target.is_boolean() {
+        serde_json::json!(x != 0.0)
+    } else if target.is_number() {
+        serde_json::json!(x)
+    } else {
+        return Err(format!("{key} is not a number parameter"));
+    };
+    Ok(())
 }
 
 /// Frames per second for `$T`.
@@ -130,6 +220,9 @@ pub struct Graph {
     pub notes: Vec<Note>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub boxes: Vec<NetBox>,
+    /// Timeline start and end frame ([0, 0] = the default 1-120).
+    #[serde(default)]
+    pub range: [f32; 2],
 }
 
 /// Copied nodes, as put on the clipboard (JSON text, so it works between windows).
@@ -173,7 +266,7 @@ impl Graph {
     pub fn add(&mut self, kind: NodeKind, pos: [f32; 2]) -> NodeId {
         let id = self.alloc_id();
         let name = self.unique_name(&kind.type_name().to_ascii_lowercase());
-        let mut node = Node { id, name, kind, pos, inputs: Vec::new(), bypass: false, color: None, exprs: BTreeMap::new() };
+        let mut node = Node { id, name, kind, pos, inputs: Vec::new(), bypass: false, color: None, exprs: BTreeMap::new(), keys: BTreeMap::new() };
         normalize_inputs(&mut node);
         self.nodes.push(node);
         if self.display.is_none() {
@@ -254,6 +347,16 @@ impl Graph {
         }
     }
 
+    /// Timeline range, with the 1-120 default for networks that never set one.
+    pub fn frame_range(&self) -> (f32, f32) {
+        let [a, b] = self.range;
+        if b > a {
+            (a, b)
+        } else {
+            (1.0, 120.0)
+        }
+    }
+
     /// The value of a parameter after its expression (if any) is evaluated.
     pub fn param_value(&self, id: NodeId, key: &str, frame: f32, depth: usize, used_time: &Cell<bool>) -> Result<f32, String> {
         if depth > 16 {
@@ -264,6 +367,10 @@ impl Graph {
             let ctx = ParamCtx { g: self, node: id, frame, depth, used_time };
             return crate::expr::eval_str(src, &ctx).map_err(|e| format!("{}/{key}: {e}", n.name));
         }
+        if let Some(v) = n.keys.get(key).and_then(|k| eval_keys(k, frame)) {
+            used_time.set(true);
+            return Ok(v);
+        }
         let v = serde_json::to_value(&n.kind).map_err(|e| e.to_string())?;
         read_param(&v, key).ok_or_else(|| format!("ch(): {} has no number parameter '{key}'", n.name))
     }
@@ -271,29 +378,24 @@ impl Graph {
     /// The node's parameters with every expression evaluated.
     pub fn effective_kind(&self, id: NodeId, frame: f32, used_time: &Cell<bool>) -> Result<NodeKind, String> {
         let n = self.node(id).ok_or("node not found")?;
-        if n.exprs.is_empty() {
+        if n.exprs.is_empty() && n.keys.is_empty() {
             return Ok(n.kind.clone());
         }
         let mut v = serde_json::to_value(&n.kind).map_err(|e| e.to_string())?;
+        let tn = n.kind.type_name();
+        for (key, keys) in &n.keys {
+            if n.exprs.contains_key(key) {
+                continue; // the expression wins
+            }
+            if let Some(x) = eval_keys(keys, frame) {
+                used_time.set(true);
+                write_param(&mut v, key, x, tn)?;
+            }
+        }
         for (key, src) in &n.exprs {
             let ctx = ParamCtx { g: self, node: id, frame, depth: 0, used_time };
             let x = crate::expr::eval_str(src, &ctx).map_err(|e| format!("{key}: {e}"))?;
-            let (field, comp) = split_key(key);
-            let slot = v.get_mut(field).ok_or_else(|| format!("{} has no parameter '{field}'", n.kind.type_name()))?;
-            let target = match (slot.is_array(), comp) {
-                (true, Some(i)) => slot.get_mut(i).ok_or_else(|| format!("{key}: no such component"))?,
-                (true, None) => return Err(format!("{key}: pick a component, like {field}.x")),
-                (false, _) => slot,
-            };
-            *target = if target.is_u64() {
-                serde_json::json!(x.round().max(0.0) as u64)
-            } else if target.is_boolean() {
-                serde_json::json!(x != 0.0)
-            } else if target.is_number() {
-                serde_json::json!(x)
-            } else {
-                return Err(format!("{key} is not a number parameter"));
-            };
+            write_param(&mut v, key, x, tn)?;
         }
         serde_json::from_value(v).map_err(|e| format!("bad parameters: {e}"))
     }
@@ -741,6 +843,54 @@ mod tests {
         assert_eq!(c.last_cooked, 0, "same frame is a cache hit");
         let json = crate::document::to_json(&g);
         assert_eq!(crate::document::from_json(&json).unwrap(), g, "expressions are saved");
+    }
+
+    #[test]
+    fn keyframe_channels() {
+        let k = |f: f32, v: f32, i: Interp| Key { frame: f, value: v, interp: i };
+        let lin = [k(1.0, 0.0, Interp::Linear), k(11.0, 10.0, Interp::Linear)];
+        assert_eq!(eval_keys(&lin, 6.0), Some(5.0));
+        assert_eq!(eval_keys(&lin, -5.0), Some(0.0), "holds before the first key");
+        assert_eq!(eval_keys(&lin, 50.0), Some(10.0), "holds after the last key");
+        let con = [k(1.0, 2.0, Interp::Constant), k(10.0, 7.0, Interp::Constant)];
+        assert_eq!(eval_keys(&con, 9.9), Some(2.0));
+        // smooth: eases in and out, passes through the keys, symmetric about the middle
+        let sm = [k(0.0, 0.0, Interp::Smooth), k(10.0, 1.0, Interp::Smooth)];
+        assert_eq!(eval_keys(&sm, 5.0), Some(0.5));
+        assert!(eval_keys(&sm, 1.0).unwrap() < 0.1, "slow start");
+        assert!(eval_keys(&[], 1.0).is_none());
+        let mut keys = vec![];
+        set_key(&mut keys, 10.0, 1.0, Interp::Smooth);
+        set_key(&mut keys, 1.0, 0.0, Interp::Smooth);
+        set_key(&mut keys, 10.0, 3.0, Interp::Linear);
+        assert_eq!(keys.len(), 2);
+        assert_eq!((keys[0].frame, keys[1].value, keys[1].interp), (1.0, 3.0, Interp::Linear));
+    }
+
+    #[test]
+    fn keyed_parameters_animate_and_expressions_win() {
+        let mut g = Graph::default();
+        let b = g.add(kind("Box"), [0.0, 0.0]);
+        let keys = vec![Key { frame: 1.0, value: 1.0, interp: Interp::Linear }, Key { frame: 21.0, value: 3.0, interp: Interp::Linear }];
+        g.node_mut(b).unwrap().keys.insert("size.y".into(), keys);
+        let mut c = Cooker::default();
+        c.frame = 11.0;
+        let (mn, mx) = c.cook(&g, b).unwrap().bounds().unwrap();
+        assert!((mx.y - mn.y - 2.0).abs() < 1e-4);
+        c.frame = 21.0;
+        c.cook(&g, b).unwrap();
+        assert_eq!(c.last_cooked, 1, "keys make the node time-dependent");
+        // ch() sees the animated value
+        let s = g.add(kind("Sphere"), [0.0, 0.0]);
+        g.node_mut(s).unwrap().exprs.insert("radius".into(), "ch(\"../box1/size.y\")".into());
+        assert!(matches!(g.effective_kind(s, 21.0, &Cell::new(false)).unwrap(), NodeKind::Sphere { radius, .. } if (radius - 3.0).abs() < 1e-5));
+        // an expression on the same parameter overrides the keys
+        g.node_mut(b).unwrap().exprs.insert("size.y".into(), "5".into());
+        assert!(matches!(g.effective_kind(b, 11.0, &Cell::new(false)).unwrap(), NodeKind::Box { size, .. } if size[1] == 5.0));
+        assert_eq!(g.frame_range(), (1.0, 120.0));
+        g.range = [10.0, 50.0];
+        assert_eq!(g.frame_range(), (10.0, 50.0));
+        assert_eq!(crate::document::from_json(&crate::document::to_json(&g)).unwrap(), g, "keys and range are saved");
     }
 
     #[test]

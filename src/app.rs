@@ -5,6 +5,7 @@ mod copilot_ui;
 mod network;
 mod params;
 mod sheet;
+mod timeline;
 mod viewport;
 
 use crate::autosave;
@@ -48,6 +49,11 @@ pub struct App {
     sheet: sheet::SheetState,
     /// Copied parameter reference for Paste reference.
     param_clip: Option<String>,
+    play: timeline::Playback,
+    flip: Option<timeline::Flipbook>,
+    /// Where the 3D view was drawn last frame (for flipbook captures).
+    viewport_rect: egui::Rect,
+    quit_after_flip: bool,
     /// Size of the network editor last frame.
     net_size: egui::Vec2,
     wire_from: Option<NodeId>,
@@ -65,7 +71,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>, copilot_prompt: Option<String>, copilot_model: Option<String>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, path: Option<PathBuf>, copilot_prompt: Option<String>, copilot_model: Option<String>, flipbook: Option<PathBuf>) -> Self {
         let gl = cc.gl.as_ref().expect("ProcForge requires the glow (OpenGL) renderer");
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         let renderer = Arc::new(Mutex::new(Renderer::new(gl)));
@@ -91,6 +97,10 @@ impl App {
             net: NetView::default(),
             sheet: sheet::SheetState::default(),
             param_clip: None,
+            play: timeline::Playback::default(),
+            flip: None,
+            viewport_rect: egui::Rect::NOTHING,
+            quit_after_flip: false,
             net_size: egui::vec2(500.0, 400.0),
             wire_from: None,
             tab_menu: None,
@@ -111,6 +121,12 @@ impl App {
         app.selected = app.graph.display;
         if let Some(p) = path {
             app.open_path(p);
+        }
+        // --flipbook <dir>: record the frame range, then quit
+        if let Some(dir) = flipbook {
+            let _ = std::fs::create_dir_all(&dir);
+            app.start_flipbook(dir);
+            app.quit_after_flip = true;
         }
         app
     }
@@ -650,6 +666,12 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.shortcuts(ctx);
+        self.timeline_keys(ctx);
+        self.flipbook_step(ctx);
+        if self.quit_after_flip && self.flip.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.tick_playback(ctx);
         self.network_drops(ctx);
         self.poll_copilot();
         self.copilot_drops(ctx);
@@ -675,7 +697,10 @@ impl eframe::App for App {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| self.network_ui(ui));
             });
         self.copilot_panel(ctx);
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| self.viewport_ui(ui, &display));
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+            egui::TopBottomPanel::bottom("timeline").show_inside(ui, |ui| self.timeline_ui(ui));
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| self.viewport_ui(ui, &display));
+        });
         self.tab_menu_ui(ctx);
         self.recovery_ui(ctx);
         self.bench_window(ctx);

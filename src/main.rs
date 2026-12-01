@@ -36,8 +36,9 @@ fn main() -> eframe::Result<()> {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    // procforge [network.procforge] [--copilot "<prompt>"] [--copilot-model <model>]
+    // procforge [network.procforge] [--copilot "<prompt>"] [--copilot-model <model>] [--flipbook <dir>]
     let mut path = None;
+    let mut flipbook = None;
     let mut copilot_prompt = None;
     let mut copilot_model = None;
     let mut args = std::env::args().skip(1);
@@ -45,12 +46,13 @@ fn main() -> eframe::Result<()> {
         match a.as_str() {
             "--copilot" => copilot_prompt = args.next(),
             "--copilot-model" => copilot_model = args.next(),
+            "--flipbook" => flipbook = args.next().map(std::path::PathBuf::from),
             _ => path = Some(std::path::PathBuf::from(a)),
         }
     }
     eframe::run_native(
         "ProcForge",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, path, copilot_prompt, copilot_model)))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, path, copilot_prompt, copilot_model, flipbook)))),
     )
 }
