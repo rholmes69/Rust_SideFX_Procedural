@@ -1,0 +1,875 @@
+{
+  "format": "procforge-network",
+  "version": 1,
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "name": "road_slab",
+        "kind": {
+          "type": "Box",
+          "size": [
+            7.0,
+            0.4,
+            18.0
+          ],
+          "center": [
+            0.0,
+            -0.2,
+            0.0
+          ],
+          "divisions": 1
+        },
+        "pos": [
+          0.0,
+          0.0
+        ],
+        "inputs": [],
+        "bypass": false
+      },
+      {
+        "id": 1,
+        "name": "asphalt_col",
+        "kind": {
+          "type": "Color",
+          "color": [
+            0.13,
+            0.13,
+            0.14
+          ],
+          "random": false,
+          "seed": 0
+        },
+        "pos": [
+          0.0,
+          70.0
+        ],
+        "inputs": [
+          0
+        ],
+        "bypass": false
+      },
+      {
+        "id": 2,
+        "name": "crater_cutter",
+        "kind": {
+          "type": "Tube",
+          "radius_bottom": 4.0,
+          "radius_top": 4.0,
+          "height": 2.0,
+          "center": [
+            0.0,
+            -0.5,
+            0.0
+          ],
+          "cols": 40,
+          "rows": 1,
+          "caps": true
+        },
+        "pos": [
+          190.0,
+          0.0
+        ],
+        "inputs": [],
+        "bypass": false
+      },
+      {
+        "id": 3,
+        "name": "outer_road",
+        "kind": {
+          "type": "Boolean",
+          "operation": 1
+        },
+        "pos": [
+          0.0,
+          140.0
+        ],
+        "inputs": [
+          1,
+          2
+        ],
+        "bypass": false
+      },
+      {
+        "id": 4,
+        "name": "dash",
+        "kind": {
+          "type": "Box",
+          "size": [
+            0.15,
+            0.02,
+            2.0
+          ],
+          "center": [
+            0.0,
+            0.01,
+            -8.0
+          ],
+          "divisions": 1
+        },
+        "pos": [
+          380.0,
+          0.0
+        ],
+        "inputs": [],
+        "bypass": false
+      },
+      {
+        "id": 5,
+        "name": "dashes",
+        "kind": {
+          "type": "CopyTransform",
+          "copies": 5,
+          "translate": [
+            0.0,
+            0.0,
+            4.0
+          ],
+          "rotate": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "scale": 1.0
+        },
+        "pos": [
+          380.0,
+          70.0
+        ],
+        "inputs": [
+          4
+        ],
+        "bypass": false
+      },
+      {
+        "id": 6,
+        "name": "dash_yellow",
+        "kind": {
+          "type": "Color",
+          "color": [
+            0.85,
+            0.7,
+            0.15
+          ],
+          "random": false,
+          "seed": 0
+        },
+        "pos": [
+          380.0,
+          140.0
+        ],
+        "inputs": [
+          5
+        ],
+        "bypass": false
+      },
+      {
+        "id": 7,
+        "name": "outer_dashes",
+        "kind": {
+          "type": "Boolean",
+          "operation": 1
+        },
+        "pos": [
+          380.0,
+          210.0
+        ],
+        "inputs": [
+          6,
+          2
+        ],
+        "bypass": false
+      },
+      {
+        "id": 8,
+        "name": "road",
+        "kind": {
+          "type": "Merge"
+        },
+        "pos": [
+          0.0,
+          210.0
+        ],
+        "inputs": [
+          3,
+          7,
+          null
+        ],
+        "bypass": false
+      },
+      {
+        "id": 9,
+        "name": "terrain_grid",
+        "kind": {
+          "type": "Grid",
+          "size": [
+            18.0,
+            18.0
+          ],
+          "center": [
+            0.0,
+            -0.45,
+            0.0
+          ],
+          "rows": 40,
+          "cols": 40
+        },
+        "pos": [
+          570.0,
+          0.0
+        ],
+        "inputs": [],
+        "bypass": false
+      },
+      {
+        "id": 10,
+        "name": "terrain_noise",
+        "kind": {
+          "type": "Mountain",
+          "height": 0.35,
+          "frequency": 0.25,
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "octaves": 4,
+          "seed": 2
+        },
+        "pos": [
+          570.0,
+          70.0
+        ],
+        "inputs": [
+          9
+        ],
+        "bypass": false
+      },
+      {
+        "id": 11,
+        "name": "terrain",
+        "kind": {
+          "type": "Color",
+          "color": [
+            0.46,
+            0.41,
+            0.33
+          ],
+          "random": false,
+          "seed": 0
+        },
+        "pos": [
+          570.0,
+          140.0
+        ],
+        "inputs": [
+          10
+        ],
+        "bypass": false
+      },
+      {
+        "id": 12,
+        "name": "bowl_grid",
+        "kind": {
+          "type": "Grid",
+          "size": [
+            8.4,
+            8.4
+          ],
+          "center": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rows": 30,
+          "cols": 30
+        },
+        "pos": [
+          760.0,
+          0.0
+        ],
+        "inputs": [],
+        "bypass": false
+      },
+      {
+        "id": 13,
+        "name": "bowl_shape",
+        "kind": {
+          "type": "PointExpression",
+          "target": "P.y",
+          "expr": "-0.45 - 0.9 * exp(-($TX*$TX + $TZ*$TZ) / 5) + 0.12 * noise($TX*1.3, 0, $TZ*1.3)"
+        },
+        "pos": [
+          760.0,
+          70.0
+        ],
+        "inputs": [
+          12
+        ],
+        "bypass": false
+      },
+      {
+        "id": 14,
+        "name": "dirt",
+        "kind": {
+          "type": "Color",
+          "color": [
+            0.3,
+            0.21,
+            0.13
+          ],
+          "random": false,
+          "seed": 0
+        },
+        "pos": [
+          760.0,
+          140.0
+        ],
+        "inputs": [
+          13
+        ],
+        "bypass": false
+      },
+      {
+        "id": 15,
+        "name": "pebble",
+        "kind": {
+          "type": "Sphere",
+          "radius": 0.5,
+          "center": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rows": 5,
+          "cols": 7
+        },
+        "pos": [
+          950.0,
+          0.0
+        ],
+        "inputs": [],
+        "bypass": false
+      },
+      {
+        "id": 16,
+        "name": "pebble_rough",
+        "kind": {
+          "type": "Mountain",
+          "height": 0.35,
+          "frequency": 2.5,
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "octaves": 2,
+          "seed": 4
+        },
+        "pos": [
+          950.0,
+          70.0
+        ],
+        "inputs": [
+          15
+        ],
+        "bypass": false
+      },
+      {
+        "id": 17,
+        "name": "pebble_col",
+        "kind": {
+          "type": "Color",
+          "color": [
+            0.36,
+            0.33,
+            0.3
+          ],
+          "random": false,
+          "seed": 0
+        },
+        "pos": [
+          950.0,
+          140.0
+        ],
+        "inputs": [
+          16
+        ],
+        "bypass": false
+      },
+      {
+        "id": 18,
+        "name": "gravel_pts",
+        "kind": {
+          "type": "Scatter",
+          "count": 500,
+          "seed": 11
+        },
+        "pos": [
+          1140.0,
+          140.0
+        ],
+        "inputs": [
+          13
+        ],
+        "bypass": false
+      },
+      {
+        "id": 19,
+        "name": "gravel_size",
+        "kind": {
+          "type": "PointExpression",
+          "target": "pscale",
+          "expr": "0.06 + rand($PT * 3.1) * 0.12"
+        },
+        "pos": [
+          1140.0,
+          210.0
+        ],
+        "inputs": [
+          18
+        ],
+        "bypass": false
+      },
+      {
+        "id": 20,
+        "name": "gravel",
+        "kind": {
+          "type": "CopyToPoints",
+          "scale": 1.0,
+          "scale_jitter": 0.0,
+          "seed": 0,
+          "align": false
+        },
+        "pos": [
+          950.0,
+          210.0
+        ],
+        "inputs": [
+          17,
+          19
+        ],
+        "bypass": false
+      },
+      {
+        "id": 21,
+        "name": "crater_disc",
+        "kind": {
+          "type": "Boolean",
+          "operation": 2
+        },
+        "pos": [
+          190.0,
+          140.0
+        ],
+        "inputs": [
+          1,
+          2
+        ],
+        "bypass": false
+      },
+      {
+        "id": 22,
+        "name": "impact_disc",
+        "kind": {
+          "type": "Circle",
+          "radius": 4.0,
+          "divisions": 48,
+          "center": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "pos": [
+          1330.0,
+          0.0
+        ],
+        "inputs": [],
+        "bypass": false
+      },
+      {
+        "id": 23,
+        "name": "crack_pts",
+        "kind": {
+          "type": "Scatter",
+          "count": 70,
+          "seed": 3
+        },
+        "pos": [
+          1330.0,
+          70.0
+        ],
+        "inputs": [
+          22
+        ],
+        "bypass": false
+      },
+      {
+        "id": 24,
+        "name": "fracture",
+        "kind": {
+          "type": "VoronoiFracture",
+          "count": 70,
+          "seed": 1,
+          "inner_color": [
+            0.27,
+            0.24,
+            0.21
+          ]
+        },
+        "pos": [
+          190.0,
+          210.0
+        ],
+        "inputs": [
+          21,
+          23
+        ],
+        "bypass": false
+      },
+      {
+        "id": 25,
+        "name": "dist",
+        "kind": {
+          "type": "PointExpression",
+          "target": "r",
+          "expr": "sqrt(@center.x * @center.x + @center.z * @center.z)"
+        },
+        "pos": [
+          190.0,
+          280.0
+        ],
+        "inputs": [
+          24
+        ],
+        "bypass": false
+      },
+      {
+        "id": 26,
+        "name": "lift",
+        "kind": {
+          "type": "PointExpression",
+          "target": "lift",
+          "expr": "smoothstep(0, 1, clamp(($T * 6 - @r) / 1.2, 0, 1)) * (0.15 + 3.0 * pow(max(1 - @r / 4.2, 0), 1.3) + rand(@piece * 1.7) * 0.6)"
+        },
+        "pos": [
+          190.0,
+          350.0
+        ],
+        "inputs": [
+          25
+        ],
+        "bypass": false
+      },
+      {
+        "id": 27,
+        "name": "angle",
+        "kind": {
+          "type": "PointExpression",
+          "target": "ang",
+          "expr": "min(@lift * 0.55, 1.4) * (0.7 + rand(@piece * 3.3) * 0.6)"
+        },
+        "pos": [
+          190.0,
+          420.0
+        ],
+        "inputs": [
+          26
+        ],
+        "bypass": false
+      },
+      {
+        "id": 28,
+        "name": "radial",
+        "kind": {
+          "type": "PointExpression",
+          "target": "a",
+          "expr": "(($TX - @center.x) * @center.x + ($TZ - @center.z) * @center.z) / (@r + 0.01)"
+        },
+        "pos": [
+          190.0,
+          490.0
+        ],
+        "inputs": [
+          27
+        ],
+        "bypass": false
+      },
+      {
+        "id": 29,
+        "name": "height",
+        "kind": {
+          "type": "PointExpression",
+          "target": "yl",
+          "expr": "$TY - @center.y"
+        },
+        "pos": [
+          190.0,
+          560.0
+        ],
+        "inputs": [
+          28
+        ],
+        "bypass": false
+      },
+      {
+        "id": 30,
+        "name": "move_x",
+        "kind": {
+          "type": "PointExpression",
+          "target": "P.x",
+          "expr": "$TX + @center.x / (@r + 0.01) * (@a * cos(@ang) + @yl * sin(@ang) - @a)"
+        },
+        "pos": [
+          190.0,
+          630.0
+        ],
+        "inputs": [
+          29
+        ],
+        "bypass": false
+      },
+      {
+        "id": 31,
+        "name": "move_z",
+        "kind": {
+          "type": "PointExpression",
+          "target": "P.z",
+          "expr": "$TZ + @center.z / (@r + 0.01) * (@a * cos(@ang) + @yl * sin(@ang) - @a)"
+        },
+        "pos": [
+          190.0,
+          700.0
+        ],
+        "inputs": [
+          30
+        ],
+        "bypass": false
+      },
+      {
+        "id": 32,
+        "name": "asphalt_chunks",
+        "kind": {
+          "type": "PointExpression",
+          "target": "P.y",
+          "expr": "@center.y + @lift - @a * sin(@ang) + @yl * cos(@ang)"
+        },
+        "pos": [
+          190.0,
+          770.0
+        ],
+        "inputs": [
+          31
+        ],
+        "bypass": false
+      },
+      {
+        "id": 33,
+        "name": "debris_disc",
+        "kind": {
+          "type": "Circle",
+          "radius": 3.0,
+          "divisions": 32,
+          "center": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "pos": [
+          1520.0,
+          0.0
+        ],
+        "inputs": [],
+        "bypass": false
+      },
+      {
+        "id": 34,
+        "name": "debris_pts",
+        "kind": {
+          "type": "Scatter",
+          "count": 260,
+          "seed": 21
+        },
+        "pos": [
+          1520.0,
+          70.0
+        ],
+        "inputs": [
+          33
+        ],
+        "bypass": false
+      },
+      {
+        "id": 35,
+        "name": "launch",
+        "kind": {
+          "type": "PointExpression",
+          "target": "t",
+          "expr": "max($T - 0.1 - rand($PT * 4.4) * 0.25, 0)"
+        },
+        "pos": [
+          1520.0,
+          140.0
+        ],
+        "inputs": [
+          34
+        ],
+        "bypass": false
+      },
+      {
+        "id": 36,
+        "name": "fly_y",
+        "kind": {
+          "type": "PointExpression",
+          "target": "P.y",
+          "expr": "max((5 + rand($PT * 7.7) * 9) * @t - 4.9 * @t * @t, -0.2 + 0 * @t)"
+        },
+        "pos": [
+          1520.0,
+          210.0
+        ],
+        "inputs": [
+          35
+        ],
+        "bypass": false
+      },
+      {
+        "id": 37,
+        "name": "fly_x",
+        "kind": {
+          "type": "PointExpression",
+          "target": "P.x",
+          "expr": "$TX * (1 + @t * (1.2 + rand($PT * 3.3) * 2.5))"
+        },
+        "pos": [
+          1520.0,
+          280.0
+        ],
+        "inputs": [
+          36
+        ],
+        "bypass": false
+      },
+      {
+        "id": 38,
+        "name": "fly_z",
+        "kind": {
+          "type": "PointExpression",
+          "target": "P.z",
+          "expr": "$TZ * (1 + @t * (1.2 + rand($PT * 6.1) * 2.5))"
+        },
+        "pos": [
+          1520.0,
+          350.0
+        ],
+        "inputs": [
+          37
+        ],
+        "bypass": false
+      },
+      {
+        "id": 39,
+        "name": "debris_size",
+        "kind": {
+          "type": "PointExpression",
+          "target": "pscale",
+          "expr": "0.05 + rand($PT * 8.3) * 0.18"
+        },
+        "pos": [
+          1520.0,
+          420.0
+        ],
+        "inputs": [
+          38
+        ],
+        "bypass": false
+      },
+      {
+        "id": 40,
+        "name": "debris_col",
+        "kind": {
+          "type": "Color",
+          "color": [
+            0.22,
+            0.2,
+            0.19
+          ],
+          "random": false,
+          "seed": 0
+        },
+        "pos": [
+          1330.0,
+          140.0
+        ],
+        "inputs": [
+          16
+        ],
+        "bypass": false
+      },
+      {
+        "id": 41,
+        "name": "debris",
+        "kind": {
+          "type": "CopyToPoints",
+          "scale": 1.0,
+          "scale_jitter": 0.0,
+          "seed": 0,
+          "align": false
+        },
+        "pos": [
+          1330.0,
+          210.0
+        ],
+        "inputs": [
+          40,
+          39
+        ],
+        "bypass": false
+      },
+      {
+        "id": 42,
+        "name": "impact",
+        "kind": {
+          "type": "Merge"
+        },
+        "pos": [
+          0.0,
+          280.0
+        ],
+        "inputs": [
+          8,
+          11,
+          14,
+          20,
+          32,
+          41,
+          null
+        ],
+        "bypass": false
+      },
+      {
+        "id": 43,
+        "name": "OUT",
+        "kind": {
+          "type": "Null"
+        },
+        "pos": [
+          0.0,
+          350.0
+        ],
+        "inputs": [
+          42
+        ],
+        "bypass": false
+      }
+    ],
+    "display": 43,
+    "next_id": 44,
+    "range": [
+      1.0,
+      72.0
+    ]
+  }
+}

@@ -15,7 +15,7 @@ There's no async runtime: background work runs on plain threads that talk to the
 | [`src/prims.rs`](../../src/prims.rs) | Generators: box, sphere, tube, torus, grid, circle, line. Closed shapes come out watertight. |
 | [`src/ops.rs`](../../src/ops.rs) | Modify/Copy operators: subdivide, extrude, mountain, twist, scatter, copy-to-points, attribute ops, point expressions |
 | [`src/shape_ops.rs`](../../src/shape_ops.rs) | PolyBevel, Sweep (parallel transport frames), Revolve, Curve |
-| [`src/csg.rs`](../../src/csg.rs) | BSP-tree booleans in f64, then welding and T-junction splitting for watertight output. Non-planar polygons are triangulated first. |
+| [`src/csg.rs`](../../src/csg.rs) | BSP-tree booleans in f64, then welding and T-junction splitting for watertight output. Non-planar polygons are triangulated first. Also `voronoi_fracture`: convex Voronoi cells (a box clipped by bisector planes) intersected with the mesh. |
 | [`src/nodes.rs`](../../src/nodes.rs) | `NodeKind` (serde-tagged by `"type"`): parameters, inputs, category, description and `cook_at` |
 | [`src/graph.rs`](../../src/graph.rs) | `Graph` (nodes, display flag, notes, boxes, frame range), `Cooker` (cache), expressions/keys on parameters, collapse, copy/paste, layout |
 | [`src/expr.rs`](../../src/expr.rs) | The expression language: parser and evaluator, `ch()`, `$F`/`$T`, per-point variables |

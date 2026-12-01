@@ -27,6 +27,8 @@ pub enum NodeKind {
     Subdivide { iterations: u32 },
     PolyExtrude { distance: f32, inset: f32, output_back: bool },
     PolyBevel { distance: f32, segments: u32 },
+    /// Breaks a solid into Voronoi pieces around `count` random points (or input 2's points).
+    VoronoiFracture { count: u32, seed: u32, inner_color: [f32; 3] },
     /// Profile (input 2, or a circle) swept along a path (input 1).
     Sweep { radius: f32, divisions: u32, twist: f32, end_scale: f32, caps: bool },
     Revolve { axis: u32, angle: f32, divisions: u32, caps: bool },
@@ -110,6 +112,7 @@ impl NodeKind {
             Subdivide { iterations: 1 },
             PolyExtrude { distance: 0.2, inset: 0.0, output_back: false },
             PolyBevel { distance: 0.05, segments: 1 },
+            VoronoiFracture { count: 20, seed: 1, inner_color: [0.55, 0.5, 0.45] },
             Sweep { radius: 0.1, divisions: 16, twist: 0.0, end_scale: 1.0, caps: true },
             Revolve { axis: 1, angle: 360.0, divisions: 32, caps: true },
             Boolean { operation: 1 },
@@ -155,6 +158,7 @@ impl NodeKind {
             Subdivide { .. } => "Subdivide",
             PolyExtrude { .. } => "PolyExtrude",
             PolyBevel { .. } => "PolyBevel",
+            VoronoiFracture { .. } => "VoronoiFracture",
             Sweep { .. } => "Sweep",
             Revolve { .. } => "Revolve",
             Boolean { .. } => "Boolean",
@@ -207,6 +211,7 @@ impl NodeKind {
             Subdivide { .. } => "Catmull-Clark smoothing subdivision",
             PolyExtrude { .. } => "Extrudes each polygon along its normal",
             PolyBevel { .. } => "Bevels every edge of a closed mesh (1 segment = chamfer, more = rounded)",
+            VoronoiFracture { .. } => "Breaks a closed solid into Voronoi pieces (cracks, rubble, shattered glass); writes piece and center",
             Sweep { .. } => "Sweeps a profile (input 2, or a circle) along a path curve (input 1)",
             Revolve { .. } => "Spins a profile curve around an axis (vases, wheels, bottles)",
             Boolean { .. } => "Union, subtract (A minus B) or intersect two closed meshes",
@@ -236,6 +241,7 @@ impl NodeKind {
             Boolean { .. } => Inputs::Fixed(&["A", "B"]),
             Sweep { .. } => Inputs::Fixed(&["Path", "Profile (optional)"]),
             Revolve { .. } => Inputs::Fixed(&["Profile"]),
+            VoronoiFracture { .. } => Inputs::Fixed(&["Geometry", "Points (optional)"]),
             CopyToPoints { .. } => Inputs::Fixed(&["Geometry to copy", "Target points"]),
             Merge | Switch { .. } | Subnet { .. } => Inputs::Variadic,
             SubnetInput { .. } => Inputs::Fixed(&[]),
@@ -323,6 +329,23 @@ pub fn cook_at(kind: &NodeKind, inputs: &[Option<Arc<Geo>>], frame: f32) -> Resu
         }
         PolyExtrude { distance, inset, output_back } => ops::poly_extrude(input(inputs, 0)?, *distance, *inset, *output_back),
         PolyBevel { distance, segments } => crate::shape_ops::poly_bevel(input(inputs, 0)?, *distance, *segments)?,
+        VoronoiFracture { count, seed, inner_color } => {
+            let g = input(inputs, 0)?;
+            let sites: Vec<Vec3> = match inputs.get(1).and_then(|o| o.as_deref()) {
+                Some(pts) => pts.points.clone(),
+                None => match g.bounds() {
+                    Some((mn, mx)) => {
+                        let mut rng = crate::geo::Rng::new(*seed as u64);
+                        (0..(*count).min(2000)).map(|_| mn + (mx - mn) * Vec3::new(rng.f32(), rng.f32(), rng.f32())).collect()
+                    }
+                    None => vec![],
+                },
+            };
+            if sites.len() > 2000 {
+                return Err(format!("{} fracture points is too many (2000 at most)", sites.len()));
+            }
+            crate::csg::voronoi_fracture(g, &sites, *inner_color)?
+        }
         Sweep { radius, divisions, twist, end_scale, caps } => {
             let profile = inputs.get(1).and_then(|g| g.as_deref());
             crate::shape_ops::sweep(input(inputs, 0)?, profile, *radius, *divisions, *twist, *end_scale, *caps)?
@@ -466,5 +489,24 @@ mod tests {
     fn file_node_reports_problems() {
         assert!(cook(&NodeKind::File { path: String::new(), reload: 0 }, &[]).is_err());
         assert!(cook(&NodeKind::File { path: "nope.xyz".into(), reload: 0 }, &[]).is_err());
+    }
+
+    #[test]
+    fn voronoi_fracture_node_uses_count_or_points() {
+        let slab = Arc::new(cook(&NodeKind::Box { size: [6.0, 0.4, 6.0], center: [0.0, -0.2, 0.0], divisions: 1 }, &[]).unwrap());
+        let pieces = |g: &Geo| match &g.attrs["piece"] {
+            crate::geo::AttrData::Float(v) => v.iter().fold(0.0f32, |a, b| a.max(*b)) as usize + 1,
+            _ => 0,
+        };
+        let k = NodeKind::VoronoiFracture { count: 15, seed: 4, inner_color: [0.5; 3] };
+        let a = cook(&k, &[Some(slab.clone())]).unwrap();
+        assert_eq!(pieces(&a), 15);
+        assert_eq!(a, cook(&k, &[Some(slab.clone())]).unwrap(), "same seed, same cracks");
+        assert!((a.volume() - slab.volume()).abs() < 1e-3 * slab.volume());
+        // points from a Scatter on the top face: one piece per point
+        let top = cook(&NodeKind::Grid { size: [6.0, 6.0], center: [0.0, 0.0, 0.0], rows: 2, cols: 2 }, &[]).unwrap();
+        let pts = Arc::new(cook(&NodeKind::Scatter { count: 30, seed: 2 }, &[Some(Arc::new(top))]).unwrap());
+        let b = cook(&k, &[Some(slab.clone()), Some(pts)]).unwrap();
+        assert_eq!(pieces(&b), 30);
     }
 }
