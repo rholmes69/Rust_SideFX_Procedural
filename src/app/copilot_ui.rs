@@ -2,7 +2,8 @@
 //! picture attachments, and the glue that applies streamed commands to the network.
 
 use super::App;
-use crate::copilot::{self, AppAction, Batch, Level, LogLine};
+use crate::copilot::{self, AppAction, Batch, Level, LogLine, Score};
+use crate::graph::Graph;
 use crate::llm::{self, ChatJob, ChatMsg, Event, LocalModel, Request};
 use crate::openrouter::{self, ModelInfo};
 use crate::settings::Settings;
@@ -54,6 +55,59 @@ pub struct CopilotState {
     /// `--copilot "<prompt>"`: sent once a model is known.
     pub pending_auto: Option<String>,
     scroll_to_end: bool,
+    /// OpenRouter dollars spent this session.
+    pub session_cost: f64,
+    /// Model answering the current request (the correction round reuses it).
+    active_model: Option<String>,
+    active_compact: bool,
+    pub bench: Option<Bench>,
+    pub bench_open: bool,
+    bench_model: String,
+    bench_last: Vec<BenchRow>,
+    bench_saved: Option<String>,
+}
+
+/// A benchmark run: each prompt is built in a scratch network and scored.
+pub struct Bench {
+    pub model: String,
+    pub idx: usize,
+    pub rows: Vec<BenchRow>,
+    graph: Graph,
+    batch: Batch,
+    t0: std::time::Instant,
+}
+
+#[derive(Clone)]
+pub struct BenchRow {
+    pub prompt: String,
+    pub score: Score,
+    pub secs: f32,
+    pub tokens: u64,
+    pub cost: Option<f64>,
+}
+
+fn csv_field(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+/// The benchmark table as CSV.
+pub fn bench_csv(model: &str, rows: &[BenchRow]) -> String {
+    let mut s = String::from("model,prompt,ok,nodes,polygons,seconds,tokens,cost_usd,error\n");
+    for r in rows {
+        s += &format!(
+            "{},{},{},{},{},{:.1},{},{},{}\n",
+            csv_field(model),
+            csv_field(&r.prompt),
+            r.score.ok,
+            r.score.nodes,
+            r.score.polygons,
+            r.secs,
+            r.tokens,
+            r.cost.map(|c| format!("{c:.5}")).unwrap_or_default(),
+            csv_field(r.score.error.as_deref().unwrap_or(""))
+        );
+    }
+    s
 }
 
 impl CopilotState {
@@ -84,6 +138,14 @@ impl CopilotState {
             pictures: vec![],
             pending_auto: None,
             scroll_to_end: false,
+            session_cost: 0.0,
+            active_model: None,
+            active_compact: false,
+            bench: None,
+            bench_open: false,
+            bench_model: String::new(),
+            bench_last: vec![],
+            bench_saved: None,
         }
     }
 
@@ -120,6 +182,24 @@ impl CopilotState {
         llm::rank_builders(&self.local).into_iter().next()
     }
 
+    /// Compact prompts for local models unless the user chose otherwise.
+    pub fn compact_for(&self, model: &str) -> bool {
+        match self.settings.prompt_mode.as_str() {
+            "compact" => true,
+            "full" => false,
+            _ => !openrouter::is_remote(model),
+        }
+    }
+
+    /// Refuses a cloud request once the session budget is used up.
+    pub fn budget_ok(&self, model: &str) -> Result<(), String> {
+        let b = self.settings.budget_usd;
+        if openrouter::is_remote(model) && b > 0.0 && self.session_cost >= b {
+            return Err(format!("This session has used ${:.4} of its ${b:.2} OpenRouter budget. Raise the budget in Copilot settings to continue.", self.session_cost));
+        }
+        Ok(())
+    }
+
     fn vision_model(&self) -> Option<String> {
         if !self.settings.vision_model.is_empty() {
             return Some(self.settings.vision_model.clone());
@@ -146,6 +226,13 @@ impl App {
             None => return,
         };
         for ev in events {
+            let ev = match ev {
+                Event::Delta { .. } | Event::Done { .. } | Event::Error(_) | Event::Note(_) | Event::Described { .. } if self.copilot.bench.is_some() => {
+                    self.bench_event(ev);
+                    continue;
+                }
+                other => other,
+            };
             match ev {
                 Event::Models(Ok(ms)) => {
                     let n = ms.iter().filter(|m| m.completion).count();
@@ -183,10 +270,14 @@ impl App {
                     }
                     self.apply_ai_commands(&commands);
                     let mut meta = format!("{} · {secs:.1} s", openrouter::model_id(&model));
+                    if self.copilot.active_compact {
+                        meta += " · compact prompt";
+                    }
                     if let Some(u) = usage {
                         meta += &format!(" · {} in / {} out tokens", u.prompt_tokens, u.completion_tokens);
                         if let Some(c) = u.cost {
                             meta += &format!(" · ${c:.4}");
+                            self.copilot.session_cost += c;
                         }
                     }
                     if let Some(e) = self.copilot.entries.iter_mut().rev().find(|e| e.role == Role::Assistant) {
@@ -237,8 +328,13 @@ impl App {
             );
             self.copilot.note(Role::Note, format!("Checking found {} problem(s); asking for a fix...", problems.len()));
             self.copilot.entries.push(ChatEntry { role: Role::Assistant, text: String::new(), log: vec![], meta: String::new() });
-            self.start_job(text, vec![]);
-            return;
+            let model = self.copilot.active_model.clone().or_else(|| self.copilot.current_model()).unwrap_or_default();
+            if let Err(e) = self.copilot.budget_ok(&model) {
+                self.copilot.note(Role::Error, e);
+            } else {
+                self.start_job(text, vec![], model);
+                return;
+            }
         }
         if !problems.is_empty() {
             self.copilot.note(Role::Error, format!("Still broken: {}", problems.join("; ")));
@@ -322,8 +418,20 @@ impl App {
                 return;
             }
         }
-        if self.copilot.current_model().is_none() {
+        let Some(builder) = self.copilot.current_model() else {
             self.copilot.note(Role::Error, format!("No model available. Start Ollama and `ollama pull {}`, or add an OpenRouter key and a cloud model in the settings.", llm::RECOMMENDED_MODEL));
+            return;
+        };
+        // routing: small edits go to the fast model when one is set
+        let fast = self.copilot.settings.fast_model.clone();
+        let model = if !fast.is_empty() && fast != builder && self.copilot.pictures.is_empty() && copilot::is_quick_edit(&prompt, self.graph.nodes.is_empty()) {
+            self.copilot.note(Role::Note, format!("Quick edit: asking the fast model {}", openrouter::model_id(&fast)));
+            fast
+        } else {
+            builder
+        };
+        if let Err(e) = self.copilot.budget_ok(&model) {
+            self.copilot.note(Role::Error, e);
             return;
         }
         self.copilot.history.push(ChatMsg { role: "user".into(), content: prompt.clone() });
@@ -331,11 +439,10 @@ impl App {
         self.copilot.fix_round = 0;
         self.copilot.entries.push(ChatEntry { role: Role::Assistant, text: String::new(), log: vec![], meta: String::new() });
         let pictures: Vec<String> = self.copilot.pictures.drain(..).map(|p| p.b64).collect();
-        self.start_job(prompt, pictures);
+        self.start_job(prompt, pictures, model);
     }
 
-    fn start_job(&mut self, prompt: String, images: Vec<String>) {
-        let Some(model) = self.copilot.current_model() else { return };
+    fn start_job(&mut self, prompt: String, images: Vec<String>, model: String) {
         // describe the network as it is now, with cook results
         let d = self.graph.display;
         if let Some(d) = d {
@@ -353,7 +460,11 @@ impl App {
         });
         let history: Vec<ChatMsg> = self.copilot.history.iter().rev().skip(1).take(8).rev().cloned().collect();
         let fallbacks = llm::smaller_builders(&self.copilot.local, &model);
+        let compact = self.copilot.compact_for(&model);
+        self.copilot.active_model = Some(model.clone());
+        self.copilot.active_compact = compact;
         let job = ChatJob {
+            compact,
             host: self.copilot.settings.ollama_host.clone(),
             model,
             history,
@@ -429,6 +540,8 @@ impl App {
             if self.copilot.show_settings {
                 ui.separator();
                 self.settings_ui(ui);
+                ui.separator();
+                self.quality_ui(ui);
             }
             ui.separator();
             egui::TopBottomPanel::bottom("copilot_input").show_separator_line(false).show_inside(ui, |ui| self.input_ui(ui));
@@ -463,6 +576,11 @@ impl App {
             self.copilot.save_settings();
         }
         ui.label(RichText::new(&self.copilot.models_status).small().weak());
+        if self.copilot.session_cost > 0.0 {
+            let b = self.copilot.settings.budget_usd;
+            let text = if b > 0.0 { format!("Cloud cost this session: ${:.4} of ${b:.2}", self.copilot.session_cost) } else { format!("Cloud cost this session: ${:.4}", self.copilot.session_cost) };
+            ui.label(RichText::new(text).small());
+        }
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
@@ -669,6 +787,227 @@ impl App {
         ui.add_space(4.0);
     }
 
+    fn quality_ui(&mut self, ui: &mut egui::Ui) {
+        let choices = self.copilot.builder_choices();
+        let local = self.copilot.local.clone();
+        let s = &mut self.copilot.settings;
+        let before = (s.prompt_mode.clone(), s.fast_model.clone(), s.budget_usd);
+        egui::Grid::new("copilot_quality").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            ui.label("Prompt").on_hover_text("Compact prompts are about a third of the size: much faster for small local models");
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut s.prompt_mode, "auto".to_string(), "auto").on_hover_text("compact for local models, full for cloud models");
+                ui.radio_value(&mut s.prompt_mode, "compact".to_string(), "compact");
+                ui.radio_value(&mut s.prompt_mode, "full".to_string(), "full");
+            });
+            ui.end_row();
+            ui.label("Fast model").on_hover_text("Used for small edits such as 'make it taller'; new builds use the main model");
+            let text = if s.fast_model.is_empty() { "none".to_string() } else { label(&s.fast_model, &local) };
+            egui::ComboBox::from_id_salt("fast_model").width(200.0).selected_text(text).show_ui(ui, |ui| {
+                ui.selectable_value(&mut s.fast_model, String::new(), "none");
+                for m in &choices {
+                    ui.selectable_value(&mut s.fast_model, m.clone(), label(m, &local));
+                }
+            });
+            ui.end_row();
+            ui.label("Cloud budget").on_hover_text("Stop sending OpenRouter requests after this many dollars per session (0 = no limit)");
+            ui.add(egui::DragValue::new(&mut s.budget_usd).speed(0.05).range(0.0..=1000.0).prefix("$").max_decimals(2));
+            ui.end_row();
+        });
+        if before != (s.prompt_mode.clone(), s.fast_model.clone(), s.budget_usd) && !ui.ctx().input(|i| i.pointer.any_down()) {
+            self.copilot.save_settings();
+        }
+        if ui.button("Benchmark models...").on_hover_text("Run fixed prompts against a model and score the results").clicked() {
+            self.copilot.bench_open = true;
+        }
+    }
+
+    fn start_bench(&mut self, model: String) {
+        if let Err(e) = self.copilot.budget_ok(&model) {
+            self.copilot.note(Role::Error, e);
+            return;
+        }
+        self.copilot.bench_saved = None;
+        self.copilot.bench = Some(Bench { model, idx: 0, rows: vec![], graph: Graph::default(), batch: Batch::default(), t0: std::time::Instant::now() });
+        self.next_bench_item();
+    }
+
+    fn next_bench_item(&mut self) {
+        let (idx, model) = {
+            let Some(b) = &mut self.copilot.bench else { return };
+            b.graph = Graph::default();
+            b.batch = Batch::default();
+            b.t0 = std::time::Instant::now();
+            (b.idx, b.model.clone())
+        };
+        if idx >= copilot::BENCHMARK.len() {
+            self.finish_bench();
+            return;
+        }
+        if let Err(e) = self.copilot.budget_ok(&model) {
+            self.copilot.note(Role::Error, e);
+            self.finish_bench();
+            return;
+        }
+        let job = ChatJob {
+            host: self.copilot.settings.ollama_host.clone(),
+            compact: self.copilot.compact_for(&model),
+            model,
+            history: vec![],
+            scene: copilot::scene_summary(&Graph::default(), &|_| None),
+            prompt: copilot::BENCHMARK[idx].to_string(),
+            images: vec![],
+            vision_model: None,
+            fallbacks: vec![],
+        };
+        self.copilot.busy = true;
+        self.copilot.send(Request::Chat(Box::new(job)));
+    }
+
+    fn bench_event(&mut self, ev: Event) {
+        let Some(b) = &mut self.copilot.bench else { return };
+        match ev {
+            Event::Delta { commands, .. } => {
+                for c in &commands {
+                    copilot::apply(&mut b.graph, &mut b.batch, c);
+                }
+            }
+            Event::Done { commands, usage, .. } => {
+                for c in &commands {
+                    copilot::apply(&mut b.graph, &mut b.batch, c);
+                }
+                copilot::finish_batch(&mut b.graph, &b.batch);
+                let cost = usage.as_ref().and_then(|u| u.cost);
+                self.copilot.session_cost += cost.unwrap_or(0.0);
+                b.rows.push(BenchRow {
+                    prompt: copilot::BENCHMARK[b.idx].into(),
+                    score: copilot::score(&b.graph),
+                    secs: b.t0.elapsed().as_secs_f32(),
+                    tokens: usage.map(|u| u.prompt_tokens + u.completion_tokens).unwrap_or(0),
+                    cost,
+                });
+                b.idx += 1;
+                self.next_bench_item();
+            }
+            Event::Error(e) => {
+                let cancelled = e == "cancelled";
+                b.rows.push(BenchRow {
+                    prompt: copilot::BENCHMARK[b.idx].into(),
+                    score: Score { ok: false, nodes: 0, polygons: 0, error: Some(e) },
+                    secs: b.t0.elapsed().as_secs_f32(),
+                    tokens: 0,
+                    cost: None,
+                });
+                b.idx += 1;
+                if cancelled {
+                    self.finish_bench();
+                } else {
+                    self.next_bench_item();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_bench(&mut self) {
+        self.copilot.busy = false;
+        let Some(b) = self.copilot.bench.take() else { return };
+        let dir = crate::settings::path().parent().map(std::path::Path::to_path_buf).unwrap_or_default().join("benchmarks");
+        let safe: String = openrouter::model_id(&b.model).chars().map(|c| if c.is_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let path = dir.join(format!("bench-{safe}-{stamp}.csv"));
+        let saved = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, bench_csv(&b.model, &b.rows)));
+        self.copilot.bench_saved = Some(match saved {
+            Ok(()) => format!("Saved {}", path.display()),
+            Err(e) => format!("Could not save the results: {e}"),
+        });
+        self.copilot.bench_last = b.rows;
+    }
+
+    pub(super) fn bench_window(&mut self, ctx: &egui::Context) {
+        if !self.copilot.bench_open {
+            return;
+        }
+        let mut open = true;
+        let choices = self.copilot.builder_choices();
+        if self.copilot.bench_model.is_empty() {
+            self.copilot.bench_model = self.copilot.current_model().unwrap_or_default();
+        }
+        let mut run: Option<String> = None;
+        let mut stop = false;
+        egui::Window::new("Copilot benchmark").open(&mut open).default_width(640.0).show(ctx, |ui| {
+            ui.label(format!("{} fixed prompts; each answer is built in a scratch network (yours is untouched) and must cook to geometry.", copilot::BENCHMARK.len()));
+            ui.horizontal(|ui| {
+                ui.label("Model");
+                let local = &self.copilot.local;
+                egui::ComboBox::from_id_salt("bench_model").width(240.0).selected_text(label(&self.copilot.bench_model, local)).show_ui(ui, |ui| {
+                    for m in &choices {
+                        ui.selectable_value(&mut self.copilot.bench_model, m.clone(), label(m, local));
+                    }
+                });
+                if self.copilot.bench.is_some() {
+                    ui.spinner();
+                    if ui.button("Stop").clicked() {
+                        stop = true;
+                    }
+                } else if ui.add_enabled(!self.copilot.busy && !self.copilot.bench_model.is_empty(), egui::Button::new("Run")).clicked() {
+                    run = Some(self.copilot.bench_model.clone());
+                }
+            });
+            if openrouter::is_remote(&self.copilot.bench_model) {
+                ui.label(RichText::new(format!("Cloud model: this sends {} requests and counts against the ${:.2} session budget.", copilot::BENCHMARK.len(), self.copilot.settings.budget_usd)).small().color(Color32::from_rgb(230, 190, 90)));
+            }
+            let (rows, done) = match &self.copilot.bench {
+                Some(b) => (b.rows.clone(), b.idx),
+                None => (self.copilot.bench_last.clone(), self.copilot.bench_last.len()),
+            };
+            if self.copilot.bench.is_some() {
+                ui.label(format!("Running prompt {} of {}...", (done + 1).min(copilot::BENCHMARK.len()), copilot::BENCHMARK.len()));
+            }
+            ui.separator();
+            egui::Grid::new("bench_rows").striped(true).num_columns(7).spacing([10.0, 4.0]).show(ui, |ui| {
+                for h in ["Prompt", "Result", "Nodes", "Polygons", "Time", "Tokens", "Cost"] {
+                    ui.label(RichText::new(h).strong());
+                }
+                ui.end_row();
+                for r in &rows {
+                    ui.label(&r.prompt);
+                    if r.score.ok {
+                        ui.colored_label(Color32::from_rgb(120, 200, 120), "ok");
+                    } else {
+                        ui.colored_label(Color32::from_rgb(240, 110, 100), "fail").on_hover_text(r.score.error.clone().unwrap_or_default());
+                    }
+                    ui.label(r.score.nodes.to_string());
+                    ui.label(r.score.polygons.to_string());
+                    ui.label(format!("{:.1} s", r.secs));
+                    ui.label(r.tokens.to_string());
+                    ui.label(r.cost.map(|c| format!("${c:.4}")).unwrap_or_else(|| "-".into()));
+                    ui.end_row();
+                }
+            });
+            if !rows.is_empty() {
+                let ok = rows.iter().filter(|r| r.score.ok).count();
+                let secs: f32 = rows.iter().map(|r| r.secs).sum();
+                let cost: f64 = rows.iter().filter_map(|r| r.cost).sum();
+                ui.separator();
+                ui.label(RichText::new(format!("{ok} of {} built geometry · {secs:.0} s total · ${cost:.4}", rows.len())).strong());
+            }
+            if let Some(s) = &self.copilot.bench_saved {
+                ui.label(RichText::new(s).small().weak());
+            }
+        });
+        if let Some(m) = run {
+            self.start_bench(m);
+        }
+        if stop {
+            if let Some(c) = &self.copilot.client {
+                c.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        if !open {
+            self.copilot.bench_open = false;
+        }
+    }
+
     /// Sends the `--copilot` prompt once a model is known.
     pub(super) fn run_pending_copilot(&mut self) {
         if self.copilot.busy || self.copilot.pending_auto.is_none() {
@@ -681,5 +1020,24 @@ impl App {
             self.copilot.open = true;
             self.send_copilot(p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn benchmark_csv_escapes_and_lists_every_row() {
+        let rows = vec![
+            BenchRow { prompt: "a \"quoted\" table".into(), score: Score { ok: true, nodes: 5, polygons: 30, error: None }, secs: 3.25, tokens: 900, cost: Some(0.0012) },
+            BenchRow { prompt: "b".into(), score: Score { ok: false, nodes: 1, polygons: 0, error: Some("no geometry, sorry".into()) }, secs: 1.0, tokens: 0, cost: None },
+        ];
+        let csv = bench_csv("openrouter:x/y", &rows);
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[1].starts_with("\"openrouter:x/y\",\"a \"\"quoted\"\" table\",true,5,30,3.2"), "{}", lines[1]);
+        assert!(lines[1].ends_with(",900,0.00120,\"\""));
+        assert!(lines[2].ends_with(",false,1,0,1.0,0,,\"no geometry, sorry\""), "{}", lines[2]);
     }
 }

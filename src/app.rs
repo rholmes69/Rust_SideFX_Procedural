@@ -672,6 +672,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| self.viewport_ui(ui, &display));
         self.tab_menu_ui(ctx);
         self.recovery_ui(ctx);
+        self.bench_window(ctx);
 
         self.track_changes(ctx);
         if self.is_dirty() && self.autosave.as_ref().is_some_and(|s| s.due()) {
