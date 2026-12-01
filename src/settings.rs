@@ -20,6 +20,12 @@ pub struct Settings {
     pub copilot_open: bool,
     /// Most recent first.
     pub recent_files: Vec<String>,
+    /// "auto" (compact for local models), "compact" or "full".
+    pub prompt_mode: String,
+    /// Optional fast model for small edits; empty = use the builder for everything.
+    pub fast_model: String,
+    /// OpenRouter spending limit per session in USD (0 = no limit).
+    pub budget_usd: f64,
 }
 
 impl Default for Settings {
@@ -32,6 +38,9 @@ impl Default for Settings {
             remote_models: vec!["openrouter:anthropic/claude-haiku-4.5".into()],
             copilot_open: true,
             recent_files: Vec::new(),
+            prompt_mode: "auto".into(),
+            fast_model: String::new(),
+            budget_usd: 1.0,
         }
     }
 }

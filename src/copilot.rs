@@ -206,6 +206,104 @@ CURRENT NETWORK:
     )
 }
 
+/// One line per node type with only parameter names (arrays marked `[n]`): the compact
+/// reference for small local models on slow machines.
+pub fn node_reference_compact() -> String {
+    let mut s = String::new();
+    for k in NodeKind::catalog() {
+        let v = serde_json::to_value(&k).unwrap_or_default();
+        let params: Vec<String> = v
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .filter(|(k, _)| *k != "type")
+                    .map(|(k, v)| match v.as_array() {
+                        Some(a) => format!("{k}[{}]", a.len()),
+                        None => k.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let ins = match k.inputs() {
+            Inputs::Fixed(l) => l.len().to_string(),
+            Inputs::Variadic => "n".into(),
+        };
+        s += &format!("{} in:{ins} {}\n", k.type_name(), params.join(" "));
+    }
+    s
+}
+
+pub const EXAMPLE_REQUEST_COMPACT: &str = "a red ball on a box";
+
+pub const EXAMPLE_ANSWER_COMPACT: &str = r#"{"reply":"Added a red ball on a box.","commands":[{"action":"add_node","type":"Box","name":"base","params":{"size":[1,1,1],"center":[0,0.5,0]}},{"action":"add_node","type":"Sphere","name":"ball","params":{"radius":0.3,"center":[0,1.3,0]}},{"action":"add_node","type":"Color","name":"red","inputs":["ball"],"params":{"color":"red"}},{"action":"add_node","type":"Merge","name":"OUT","inputs":["base","red"],"display":true}]}"#;
+
+/// A much shorter system prompt (about a third of the full one) for small local models.
+pub fn system_prompt_compact(scene: &str) -> String {
+    format!(
+        r##"You edit a ProcForge node network (procedural 3D). Y is up, metres, ground y=0; "center" is a shape's centre.
+Answer ONLY JSON: {{"reply":"short sentence","commands":[...]}}
+Actions: add_node(type,name,params,inputs[names],display) set_params(target,params) connect(from,target,slot)
+disconnect(target,slot) delete(target) rename(target,name) display(target) bypass(target,value)
+set_color(target,color) clear frame undo redo chat. target may be "display" or "last".
+Node types (in:inputs, then params):
+{nodes}Merge parts, give the last node display true. Edit existing nodes with set_params; don't rebuild.
+NETWORK:
+{scene}"##,
+        nodes = node_reference_compact()
+    )
+}
+
+/// Small edits to an existing network ("make it taller", "more spheres") that a fast
+/// model can handle; new builds go to the builder.
+pub fn is_quick_edit(text: &str, network_empty: bool) -> bool {
+    if network_empty {
+        return false;
+    }
+    let t = text.to_ascii_lowercase();
+    let words = t.split_whitespace().count();
+    let build_words = ["build", "create", "make a ", "make an ", "model ", "design", "generate", "add a ", "add an ", "scene", "from scratch", "picture"];
+    if words > 14 || build_words.iter().any(|w| t.contains(w)) {
+        return false;
+    }
+    let edit_words = [
+        "bigger", "smaller", "taller", "shorter", "wider", "narrower", "thicker", "thinner", "more", "less", "fewer", "larger", "higher", "lower", "increase",
+        "decrease", "double", "half", "rotate", "move", "change", "set ", "twist", "smooth", "rename", "colour", "color", "turn ", "make it", "make the",
+    ];
+    edit_words.iter().any(|w| t.contains(w))
+}
+
+/// Fixed prompts for comparing models: each must produce a network that cooks.
+pub const BENCHMARK: &[&str] = &[
+    "a table with four legs and a red top",
+    "a snowman made of three spheres with an orange cone nose",
+    "a ring of 12 small cubes around a tall cylinder",
+    "scatter 40 small spheres on a bumpy terrain",
+    "a spiral of 20 boxes rising upwards",
+    "a smooth rounded blob, light green",
+    "a twisted tower made of a tall box",
+    "a torus with small spheres copied onto its points",
+];
+
+/// How a benchmark answer did: cooked cleanly, polygon count, or the error.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Score {
+    pub ok: bool,
+    pub nodes: usize,
+    pub polygons: usize,
+    pub error: Option<String>,
+}
+
+pub fn score(g: &Graph) -> Score {
+    let Some(d) = g.display else {
+        return Score { ok: false, nodes: g.nodes.len(), polygons: 0, error: Some("nothing displayed".into()) };
+    };
+    match crate::graph::Cooker::default().cook(g, d) {
+        Ok(geo) if geo.prims.is_empty() => Score { ok: false, nodes: g.nodes.len(), polygons: 0, error: Some("no geometry".into()) },
+        Ok(geo) => Score { ok: true, nodes: g.nodes.len(), polygons: geo.polygon_count(), error: None },
+        Err(e) => Score { ok: false, nodes: g.nodes.len(), polygons: 0, error: Some(e) },
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Parsing the model's answer
 // ---------------------------------------------------------------------------------------
@@ -1071,6 +1169,45 @@ mod tests {
         assert!(parse_color(&json!("dark green")).is_some());
         assert!(parse_color(&json!("bright red")).is_some());
         assert!(parse_color(&json!("sparkly")).is_none());
+    }
+
+    #[test]
+    fn compact_prompt_is_much_shorter_and_complete() {
+        let full = system_prompt("(empty)");
+        let compact = system_prompt_compact("(empty)");
+        assert!(compact.len() * 3 < full.len() * 1, "compact {} vs full {}", compact.len(), full.len());
+        for k in NodeKind::catalog() {
+            assert!(compact.contains(&format!("{} in:", k.type_name())), "{}", k.type_name());
+        }
+        assert!(compact.contains("Box in:0 center[3] divisions size[3]"));
+        // the compact example is valid and builds something that cooks
+        let mut g = Graph::default();
+        let (_, log) = run(&mut g, EXAMPLE_ANSWER_COMPACT);
+        assert!(log.iter().all(|l| l.level == Level::Ok), "{log:?}");
+        assert!(score(&g).ok);
+    }
+
+    #[test]
+    fn routing_sends_small_edits_to_the_fast_model() {
+        assert!(is_quick_edit("make it taller", false));
+        assert!(is_quick_edit("more spheres please", false));
+        assert!(is_quick_edit("twist the tower by 90 degrees", false));
+        assert!(!is_quick_edit("make it taller", true), "nothing to edit yet");
+        assert!(!is_quick_edit("make a castle with four towers and a moat", false));
+        assert!(!is_quick_edit("build a chair", false));
+        assert!(!is_quick_edit("what does the Fuse node do?", false));
+    }
+
+    #[test]
+    fn scoring_benchmark_results() {
+        let g = crate::examples::spiral_staircase();
+        let s = score(&g);
+        assert!(s.ok && s.polygons > 100 && s.nodes == 8, "{s:?}");
+        let mut broken = Graph::default();
+        broken.add(NodeKind::from_type_name("Transform").unwrap(), [0.0, 0.0]);
+        assert!(!score(&broken).ok);
+        assert_eq!(score(&Graph::default()).error.as_deref(), Some("nothing displayed"));
+        assert_eq!(BENCHMARK.len(), 8);
     }
 
     #[test]

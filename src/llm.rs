@@ -43,6 +43,8 @@ pub struct ChatJob {
     pub vision_model: Option<String>,
     /// Smaller installed builders to fall back to if `model` can't load.
     pub fallbacks: Vec<String>,
+    /// Short prompt and context for small local models on slow machines.
+    pub compact: bool,
 }
 
 pub enum Request {
@@ -240,12 +242,17 @@ fn describe_image(agent: &ureq::Agent, host: &str, model: &str, image_b64: &str,
 }
 
 fn build_messages(job: &ChatJob, prompt: &str) -> Vec<Value> {
-    let mut messages = vec![json!({"role": "system", "content": copilot::system_prompt(&job.scene)})];
+    let (system, ex_q, ex_a) = if job.compact {
+        (copilot::system_prompt_compact(&job.scene), copilot::EXAMPLE_REQUEST_COMPACT, copilot::EXAMPLE_ANSWER_COMPACT)
+    } else {
+        (copilot::system_prompt(&job.scene), copilot::EXAMPLE_REQUEST, copilot::EXAMPLE_ANSWER)
+    };
+    let mut messages = vec![json!({"role": "system", "content": system})];
     // a few-shot example keeps small models on-format
-    messages.push(json!({"role": "user", "content": copilot::EXAMPLE_REQUEST}));
-    messages.push(json!({"role": "assistant", "content": copilot::EXAMPLE_ANSWER}));
+    messages.push(json!({"role": "user", "content": ex_q}));
+    messages.push(json!({"role": "assistant", "content": ex_a}));
     // newest turns first, within a character budget (smaller context = faster, fits more GPUs)
-    let mut budget = 6000usize;
+    let mut budget = if job.compact { 1500usize } else { 6000usize };
     let mut recent = vec![];
     for m in job.history.iter().rev().take(8) {
         let c: String = m.content.chars().take(1500).collect();
@@ -367,7 +374,7 @@ fn chat_ollama(agent: &ureq::Agent, job: &ChatJob, model: &str, prompt: &str, tx
         "format": copilot::command_schema(),
         "think": false,
         "keep_alive": "30m",
-        "options": {"temperature": 0.15, "num_ctx": 8192}
+        "options": {"temperature": 0.15, "num_ctx": if job.compact { 4096 } else { 8192 }}
     });
     for attempt in 0..2 {
         let resp = agent.post(&format!("{}/api/chat", job.host)).send_json(&body).map_err(|e| format!("Ollama request failed: {e}"))?;
@@ -481,7 +488,7 @@ mod tests {
     }
 
     fn job(host: &str, model: &str, fallbacks: Vec<String>) -> ChatJob {
-        ChatJob { host: host.into(), model: model.into(), history: vec![], scene: "(empty)".into(), prompt: copilot::EXAMPLE_REQUEST.into(), images: vec![], vision_model: None, fallbacks }
+        ChatJob { host: host.into(), model: model.into(), history: vec![], scene: "(empty)".into(), prompt: copilot::EXAMPLE_REQUEST.into(), images: vec![], vision_model: None, fallbacks, compact: false }
     }
 
     #[test]
@@ -505,6 +512,17 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(h.join().unwrap()[0].starts_with("/api/chat"));
+    }
+
+    #[test]
+    fn compact_jobs_send_the_short_prompt_and_context() {
+        let mut j = job("http://x", "qwen3:4b", vec![]);
+        let full: usize = build_messages(&j, "hi").iter().map(|m| m["content"].as_str().unwrap_or("").len()).sum();
+        j.compact = true;
+        let msgs = build_messages(&j, "hi");
+        let compact: usize = msgs.iter().map(|m| m["content"].as_str().unwrap_or("").len()).sum();
+        assert!(compact * 2 < full, "compact {compact} chars vs full {full}");
+        assert_eq!(msgs[2]["content"], copilot::EXAMPLE_ANSWER_COMPACT);
     }
 
     #[test]
@@ -565,6 +583,7 @@ mod tests {
         let host = std::env::var("PF_OLLAMA_HOST").unwrap_or_else(|_| "http://127.0.0.1:11434".into());
         let mut j = job(&host, &model, vec![]);
         j.prompt = prompt.clone();
+        j.compact = std::env::var("PF_TEST_COMPACT").is_ok();
         let (tx, rx) = channel();
         let ev = run_chat(&make_agent(), j, &tx, &|| {}, &AtomicBool::new(false));
         let mut cmds: Vec<Command> = rx.try_iter().flat_map(|e| if let Event::Delta { commands, .. } = e { commands } else { vec![] }).collect();
