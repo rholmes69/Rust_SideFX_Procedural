@@ -2,7 +2,7 @@
 //! vector) can hold an expression: right-click its label.
 
 use super::App;
-use crate::graph::read_param;
+use crate::graph::{read_param, set_key, Interp, Key};
 use crate::nodes::{Inputs, NodeKind};
 use eframe::egui::{self, Color32, DragValue, RichText, Sense, Ui};
 use std::collections::BTreeMap;
@@ -15,7 +15,11 @@ struct P<'a> {
     clip: &'a mut Option<String>,
     /// Parameters with expressions evaluated, for showing the result.
     values: &'a serde_json::Value,
+    keys: &'a mut BTreeMap<String, Vec<Key>>,
+    frame: f32,
 }
+
+const KEY_COLOR: Color32 = Color32::from_rgb(235, 170, 70);
 
 const EXPR_BG: Color32 = Color32::from_rgb(38, 66, 48);
 
@@ -33,11 +37,48 @@ fn fmt_num(v: f32) -> String {
 /// references for each of `keys` (one per component).
 fn label_menu(ui: &mut Ui, p: &mut P, label: &str, keys: &[(String, &str)], current: &[f32]) {
     let has = keys.iter().any(|(k, _)| p.exprs.contains_key(k));
-    let text = if has { RichText::new(label).color(Color32::from_rgb(150, 220, 160)) } else { RichText::new(label) };
-    let r = ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_text("Right-click: expressions and references");
+    let keyed = keys.iter().any(|(k, _)| p.keys.contains_key(k));
+    let text = if has {
+        RichText::new(label).color(Color32::from_rgb(150, 220, 160))
+    } else if keyed {
+        RichText::new(label).color(KEY_COLOR)
+    } else {
+        RichText::new(label)
+    };
+    let r = ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_text("Right-click: keyframes, expressions and references");
+    let frame = p.frame;
     r.context_menu(|ui| {
         for (i, (key, comp)) in keys.iter().enumerate() {
             let suffix = if comp.is_empty() { String::new() } else { format!(" ({comp})") };
+            if ui.button(format!("Set key at frame {frame}{suffix}")).clicked() {
+                let v = read_param(p.values, key).unwrap_or(current[i]);
+                let interp = p.keys.get(key).and_then(|k| k.first()).map_or(Interp::Smooth, |k| k.interp);
+                set_key(p.keys.entry(key.clone()).or_default(), frame, v, interp);
+                ui.close_menu();
+            }
+            if let Some(ks) = p.keys.get_mut(key) {
+                if ks.iter().any(|k| (k.frame - frame).abs() < 1e-3) && ui.button(format!("Delete key at frame {frame}{suffix}")).clicked() {
+                    ks.retain(|k| (k.frame - frame).abs() >= 1e-3);
+                    if ks.is_empty() {
+                        p.keys.remove(key);
+                    }
+                    ui.close_menu();
+                }
+            }
+            if let Some(ks) = p.keys.get_mut(key) {
+                ui.menu_button(format!("Interpolation{suffix}"), |ui| {
+                    for (name, it) in [("Smooth", Interp::Smooth), ("Linear", Interp::Linear), ("Constant", Interp::Constant)] {
+                        if ui.button(name).clicked() {
+                            ks.iter_mut().for_each(|k| k.interp = it);
+                            ui.close_menu();
+                        }
+                    }
+                });
+                if ui.button(format!("Clear keys{suffix}")).clicked() {
+                    p.keys.remove(key);
+                    ui.close_menu();
+                }
+            }
             if p.exprs.contains_key(key) {
                 if ui.button(format!("Remove expression{suffix}")).clicked() {
                     p.exprs.remove(key);
@@ -66,9 +107,25 @@ fn label_menu(ui: &mut Ui, p: &mut P, label: &str, keys: &[(String, &str)], curr
     });
 }
 
-/// Shows the expression editor for `key` if it has one; returns false otherwise.
+/// Shows the expression editor (or, for a keyed parameter, its animated value) for `key`;
+/// returns false when the plain widget should be drawn instead.
 fn expr_field(ui: &mut Ui, p: &mut P, key: &str, width: f32) -> bool {
     let shown = read_param(p.values, key);
+    if !p.exprs.contains_key(key) {
+        let frame = p.frame;
+        if let Some(ks) = p.keys.get_mut(key) {
+            // editing a keyed parameter keys it at the current frame
+            let mut v = shown.unwrap_or(0.0);
+            let on_key = ks.iter().any(|k| (k.frame - frame).abs() < 1e-3);
+            let r = ui.add(DragValue::new(&mut v).speed(0.01).max_decimals(4)).on_hover_text(if on_key { "keyframe at this frame" } else { "animated: editing sets a key at this frame" });
+            if r.changed() {
+                let interp = ks.first().map_or(Interp::Smooth, |k| k.interp);
+                set_key(ks, frame, v, interp);
+            }
+            ui.label(RichText::new(if on_key { "key" } else { "anim" }).small().color(KEY_COLOR));
+            return true;
+        }
+    }
     let Some(src) = p.exprs.get_mut(key) else { return false };
     ui.add(egui::TextEdit::singleline(src).desired_width(width).font(egui::TextStyle::Monospace).background_color(EXPR_BG));
     if let Some(v) = shown {
@@ -381,8 +438,8 @@ impl App {
         }
         egui::ScrollArea::vertical().auto_shrink([false, true]).max_height((ui.available_height() - 48.0).max(60.0)).show(ui, |ui| {
             let node = self.graph.node_mut(id).unwrap();
-            let crate::graph::Node { kind, exprs, name, .. } = node;
-            let mut p = P { exprs, node: name.as_str(), clip: &mut self.param_clip, values: &values };
+            let crate::graph::Node { kind, exprs, name, keys, .. } = node;
+            let mut p = P { exprs, node: name.as_str(), clip: &mut self.param_clip, values: &values, keys, frame: self.cooker.frame };
             egui::Grid::new(("params", id)).num_columns(2).spacing([12.0, 6.0]).striped(true).show(ui, |ui| {
                 kind_ui(ui, kind, &mut p);
             });

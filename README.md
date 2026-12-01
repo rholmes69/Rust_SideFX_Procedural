@@ -33,6 +33,11 @@ ProcForge is an independent, original project.
   Functions include sin, cos, sqrt, abs, min, max, clamp, lerp, fit, rand and noise; `$F` is the
   frame and `$T` seconds. *Copy reference* / *Paste reference* link parameters across nodes. The
   **PointExpression** node evaluates per point with `$PT`, `$NPT`, `$TX/$TY/$TZ` and `@attr`.
+- **Animation**: right-click a parameter for *Set key at frame*; editing a keyed parameter keys it
+  at the current frame, and keys can be smooth, linear or constant. The timeline under the viewport
+  plays (Space), steps (Left / Right), scrubs and shows the selected node's keys; the frame range is
+  saved with the network. **Flipbook...** saves every frame as PNG, plus `flipbook.mp4` when ffmpeg
+  is installed.
 - **Viewport**: shaded OpenGL view with smooth/hard edges, wireframe and point overlays,
   a ground grid, frame (F) and home (H).
 - **Files**: `.procforge` network files (versioned JSON, saved atomically), OBJ/STL import

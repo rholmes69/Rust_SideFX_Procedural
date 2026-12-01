@@ -20,6 +20,12 @@ pub const ACTIONS: &[&str] = &[
     "display",
     "bypass",
     "set_color",
+    "set_key",
+    "clear_keys",
+    "set_frame",
+    "set_frame_range",
+    "play",
+    "stop",
     "clear",
     "load_example",
     "frame",
@@ -53,8 +59,12 @@ pub struct Command {
     pub params: Option<Value>,
     #[serde(default, deserialize_with = "lenient_bool", skip_serializing_if = "Option::is_none")]
     pub display: Option<bool>,
-    #[serde(default, alias = "enabled", deserialize_with = "lenient_bool", skip_serializing_if = "Option::is_none")]
-    pub value: Option<bool>,
+    /// bypass: true/false; set_key: the number.
+    #[serde(default, alias = "enabled", skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    /// Frame for set_key / set_frame.
+    #[serde(default, deserialize_with = "lenient_f64", skip_serializing_if = "Option::is_none")]
+    pub frame: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Value>,
     /// Expression for set_expression ("" removes it).
@@ -132,7 +142,10 @@ pub fn command_schema() -> Value {
                         "slot": {"type": "number"},
                         "params": {"type": "object"},
                         "display": {"type": "boolean"},
-                        "value": {"type": "boolean"},
+                        "value": {},
+                        "frame": {"type": "number"},
+                        "start": {"type": "number"},
+                        "end": {"type": "number"},
                         "color": {"type": "string"},
                         "expr": {"type": "string"}
                     },
@@ -194,6 +207,10 @@ Each command is an object with "action" plus only the fields it needs:
 - set_color: target, color (adds a Color node after the target, or edits it if it is a Color node).
 - clear: delete every node (only when the user wants to start over).
 - load_example: name = Scattered spheres on terrain | Spiral staircase | Twisted tower | Smooth creature blob.
+- ANIMATION: set_key: target, name = parameter ("radius", "size.y"), frame, value (a number),
+  optional interp = smooth | linear | constant. Key a parameter at two or more frames to animate
+  it. clear_keys: target (optional name). set_frame_range: start, end. set_frame: frame. play / stop.
+  ($F in an expression also animates, e.g. rotate.y = $F * 3 for a turntable.)
 - frame: fit the view to the geometry.   undo / redo.
 - chat: when the user only asks a question (put the answer in reply, no other commands).
 "target" can also be "display" (the displayed node), "selected" or "last" (the last node you added).
@@ -257,7 +274,8 @@ Answer ONLY JSON: {{"reply":"short sentence","commands":[...]}}
 Actions: add_node(type,name,params,inputs[names],display) set_params(target,params) connect(from,target,slot)
 set_expression(target,name,expr: math, $F, ch("../node/param"))
 disconnect(target,slot) delete(target) rename(target,name) display(target) bypass(target,value)
-set_color(target,color) clear frame undo redo chat. target may be "display" or "last".
+set_color(target,color) set_key(target,name,frame,value) set_frame_range(start,end) play stop
+clear frame undo redo chat. target may be "display" or "last".
 Node types (in:inputs, then params):
 {nodes}Merge parts, give the last node display true. Edit existing nodes with set_params; don't rebuild.
 NETWORK:
@@ -644,6 +662,9 @@ pub enum AppAction {
     Frame,
     Undo,
     Redo,
+    SetFrame(f32),
+    Play,
+    Stop,
 }
 
 /// State that lives for one answer (so later commands can refer to earlier ones).
@@ -895,7 +916,7 @@ pub fn apply(g: &mut Graph, b: &mut Batch, c: &Command) -> Vec<LogLine> {
                 Err(e) => return vec![e],
             };
             let n = g.node_mut(id).unwrap();
-            n.bypass = c.value.unwrap_or(!n.bypass);
+            n.bypass = c.value.as_ref().and_then(as_bool).unwrap_or(!n.bypass);
             let state = if n.bypass { "bypassed" } else { "un-bypassed" };
             b.touched.push(id);
             log.push(ok(format!("{state} '{}'", node_name(g, id))));
@@ -950,6 +971,70 @@ pub fn apply(g: &mut Graph, b: &mut Batch, c: &Command) -> Vec<LogLine> {
                 }
                 None => log.push(err(format!("no example called '{want}'"))),
             }
+        }
+        "set_key" | "key" | "keyframe" => {
+            let id = match need_target("set_key") {
+                Ok(id) => id,
+                Err(e) => return vec![e],
+            };
+            let Some(key) = c.name.clone() else { return vec![err("set_key: which parameter? (name is missing)")] };
+            let Some(frame) = c.frame else { return vec![err("set_key: missing \"frame\"")] };
+            let Some(value) = c.value.as_ref().and_then(num) else { return vec![err("set_key: missing a number \"value\"")] };
+            let node_name = node_name(g, id);
+            let key = key.trim().to_string();
+            // check the parameter exists before keeping the key
+            let mut probe = serde_json::to_value(&g.node(id).unwrap().kind).unwrap_or_default();
+            if crate::graph::read_param(&probe, &key).is_none() {
+                probe.as_object_mut().map(|o| o.remove("type"));
+                return vec![err(format!("set_key: {node_name} has no number parameter '{key}' (it has {})", probe.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default()))];
+            }
+            let interp = match c.extra.get("interp").and_then(|v| v.as_str()) {
+                Some("linear") => crate::graph::Interp::Linear,
+                Some("constant") | Some("step") => crate::graph::Interp::Constant,
+                _ => crate::graph::Interp::Smooth,
+            };
+            let keys = g.node_mut(id).unwrap().keys.entry(key.clone()).or_default();
+            crate::graph::set_key(keys, frame as f32, value as f32, interp);
+            b.touched.push(id);
+            log.push(ok(format!("key {node_name}/{key} = {value} at frame {frame}")));
+        }
+        "clear_keys" => {
+            let id = match need_target("clear_keys") {
+                Ok(id) => id,
+                Err(e) => return vec![e],
+            };
+            let n = g.node_mut(id).unwrap();
+            match &c.name {
+                Some(k) => {
+                    n.keys.remove(k.trim());
+                }
+                None => n.keys.clear(),
+            }
+            b.touched.push(id);
+            log.push(ok(format!("cleared keys on '{}'", node_name(g, id))));
+        }
+        "set_frame" | "goto_frame" => {
+            let Some(f) = c.frame.or_else(|| c.value.as_ref().and_then(num)) else { return vec![err("set_frame: missing \"frame\"")] };
+            b.app.push(AppAction::SetFrame(f as f32));
+            log.push(ok(format!("frame {f}")));
+        }
+        "set_frame_range" | "frame_range" => {
+            let start = c.extra.get("start").and_then(num);
+            let end = c.extra.get("end").and_then(num);
+            let (Some(s), Some(e)) = (start, end) else { return vec![err("set_frame_range: needs \"start\" and \"end\"")] };
+            if e <= s {
+                return vec![err("set_frame_range: end must be after start")];
+            }
+            g.range = [s as f32, e as f32];
+            log.push(ok(format!("frame range {s}-{e}")));
+        }
+        "play" => {
+            b.app.push(AppAction::Play);
+            log.push(ok("playing"));
+        }
+        "stop" | "pause" => {
+            b.app.push(AppAction::Stop);
+            log.push(ok("stopped"));
         }
         "frame" | "view" | "focus" => {
             b.app.push(AppAction::Frame);
@@ -1213,6 +1298,34 @@ mod tests {
         assert_eq!(g.find_by_name("twist1").unwrap().exprs.len(), 1);
         apply(&mut g, &mut b, &c(r#"{"action":"set_expression","target":"twist1","name":"angle","expr":""}"#));
         assert!(g.find_by_name("twist1").unwrap().exprs.is_empty());
+    }
+
+    #[test]
+    fn animation_actions() {
+        let mut g = crate::examples::twisted_tower();
+        let mut b = Batch::default();
+        let c = |j: &str| -> Command { serde_json::from_str(j).unwrap() };
+        for j in [
+            r#"{"action":"set_key","target":"twist1","name":"angle","frame":1,"value":0}"#,
+            r#"{"action":"set_key","target":"twist1","name":"angle","frame":"48","value":"360","interp":"linear"}"#,
+            r#"{"action":"set_frame_range","start":1,"end":48}"#,
+            r#"{"action":"set_frame","frame":24}"#,
+            r#"{"action":"play"}"#,
+        ] {
+            let log = apply(&mut g, &mut b, &c(j));
+            assert!(log.iter().all(|l| l.level == Level::Ok), "{j}: {log:?}");
+        }
+        let keys = &g.find_by_name("twist1").unwrap().keys["angle"];
+        assert_eq!(keys.len(), 2);
+        assert_eq!(crate::graph::eval_keys(keys, 24.5), Some(180.0));
+        assert_eq!(g.frame_range(), (1.0, 48.0));
+        assert_eq!(b.app, vec![AppAction::SetFrame(24.0), AppAction::Play]);
+        // bypass still takes booleans in "value"
+        apply(&mut g, &mut b, &c(r#"{"action":"bypass","target":"twist1","value":"true"}"#));
+        assert!(g.find_by_name("twist1").unwrap().bypass);
+        assert_eq!(apply(&mut g, &mut b, &c(r#"{"action":"set_key","target":"twist1","name":"wobble","frame":1,"value":1}"#))[0].level, Level::Error);
+        apply(&mut g, &mut b, &c(r#"{"action":"clear_keys","target":"twist1"}"#));
+        assert!(g.find_by_name("twist1").unwrap().keys.is_empty());
     }
 
     #[test]
