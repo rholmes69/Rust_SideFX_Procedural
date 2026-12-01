@@ -13,6 +13,8 @@ mod geo;
 mod graph;
 mod io;
 mod llm;
+mod mcp;
+mod mcp_http;
 mod nodes;
 mod openrouter;
 mod ops;
@@ -44,7 +46,17 @@ fn main() -> eframe::Result<()> {
     let mut flipbook = None;
     let mut copilot_prompt = None;
     let mut copilot_model = None;
-    let mut args = std::env::args().skip(1);
+    // headless MCP server for agents that start ProcForge themselves
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = argv.iter().position(|a| a == "--mcp-stdio") {
+        let file = argv.get(i + 1).filter(|a| !a.starts_with("--")).map(std::path::PathBuf::from);
+        if let Err(e) = mcp::run_stdio(file) {
+            eprintln!("procforge --mcp-stdio: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    let mut args = argv.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--copilot" => copilot_prompt = args.next(),

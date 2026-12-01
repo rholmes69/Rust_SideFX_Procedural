@@ -2,6 +2,7 @@
 //! status bar, undo/redo and file handling.
 
 mod copilot_ui;
+mod mcp_ui;
 mod network;
 mod params;
 mod sheet;
@@ -57,6 +58,9 @@ pub struct App {
     quit_after_flip: bool,
     /// Networks above the subnet being edited (empty at the root).
     levels: Vec<subnet::Level>,
+    mcp: Option<crate::mcp_http::Server>,
+    mcp_status: String,
+    mcp_shots: Vec<mcp_ui::PendingShot>,
     /// Size of the network editor last frame.
     net_size: egui::Vec2,
     wire_from: Option<NodeId>,
@@ -105,6 +109,9 @@ impl App {
             viewport_rect: egui::Rect::NOTHING,
             quit_after_flip: false,
             levels: Vec::new(),
+            mcp: None,
+            mcp_status: "Off".into(),
+            mcp_shots: Vec::new(),
             net_size: egui::vec2(500.0, 400.0),
             wire_from: None,
             tab_menu: None,
@@ -115,6 +122,9 @@ impl App {
             autosave: None,
             recovery: Vec::new(),
         };
+        if app.copilot.settings.mcp_enabled {
+            app.start_mcp(&cc.egui_ctx);
+        }
         let dir = autosave::default_dir();
         app.recovery = autosave::find_recoverable(&dir, std::process::id());
         app.autosave = autosave::Session::start(dir).ok();
@@ -694,6 +704,7 @@ impl eframe::App for App {
         self.tick_playback(ctx);
         self.network_drops(ctx);
         self.refresh_subnet_context();
+        self.poll_mcp(ctx);
         self.poll_copilot();
         self.copilot_drops(ctx);
         self.run_pending_copilot();

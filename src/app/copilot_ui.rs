@@ -161,7 +161,7 @@ impl CopilotState {
         }
     }
 
-    fn note(&mut self, role: Role, text: impl Into<String>) {
+    pub(super) fn note(&mut self, role: Role, text: impl Into<String>) {
         self.entries.push(ChatEntry { role, text: text.into(), log: vec![], meta: String::new() });
         self.scroll_to_end = true;
     }
@@ -545,6 +545,8 @@ impl App {
                 self.settings_ui(ui);
                 ui.separator();
                 self.quality_ui(ui);
+                ui.separator();
+                self.mcp_settings_ui(ui);
             }
             ui.separator();
             egui::TopBottomPanel::bottom("copilot_input").show_separator_line(false).show_inside(ui, |ui| self.input_ui(ui));

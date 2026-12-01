@@ -43,6 +43,12 @@ ProcForge is an independent, original project.
   right-click a parameter > *Promote to subnet* to expose it on the subnet. *Save as asset* puts the
   subnet in your library (`%APPDATA%\ProcForge\assets`); assets appear in the Tab menu, and saving an
   asset again updates every instance (instances keep their own parameter values).
+- **MCP server**: turn it on in Copilot > Settings to let other agents (Claude Code, any MCP
+  client) list, add, wire and edit nodes, set expressions, cook, export OBJ and take viewport
+  screenshots in the running app. It listens on `127.0.0.1` only, needs a Bearer token, and
+  *Copy Claude Code command* gives you the `claude mcp add ...` line. Every call shows in the chat
+  and is undoable. Headless: `procforge --mcp-stdio network.procforge` serves the same tools over
+  stdio without a window.
 - **Viewport**: shaded OpenGL view with smooth/hard edges, wireframe and point overlays,
   a ground grid, frame (F) and home (H).
 - **Files**: `.procforge` network files (versioned JSON, saved atomically), OBJ/STL import

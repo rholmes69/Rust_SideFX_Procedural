@@ -26,6 +26,10 @@ pub struct Settings {
     pub fast_model: String,
     /// OpenRouter spending limit per session in USD (0 = no limit).
     pub budget_usd: f64,
+    /// The MCP server inside the app (off unless the user turns it on).
+    pub mcp_enabled: bool,
+    pub mcp_port: u16,
+    pub mcp_token: String,
 }
 
 impl Default for Settings {
@@ -41,6 +45,9 @@ impl Default for Settings {
             prompt_mode: "auto".into(),
             fast_model: String::new(),
             budget_usd: 1.0,
+            mcp_enabled: false,
+            mcp_port: 3917,
+            mcp_token: String::new(),
         }
     }
 }
