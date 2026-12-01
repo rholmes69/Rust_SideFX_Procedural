@@ -15,6 +15,7 @@ mod io;
 mod llm;
 mod mcp;
 mod mcp_http;
+mod multiview;
 mod nodes;
 mod openrouter;
 mod ops;

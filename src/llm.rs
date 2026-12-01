@@ -47,11 +47,31 @@ pub struct ChatJob {
     pub compact: bool,
 }
 
+/// Multi-view step 1: describe each tagged picture.
+pub struct DescribeJob {
+    pub host: String,
+    pub model: String,
+    /// (base64 PNG, view tag)
+    pub pictures: Vec<(String, String)>,
+    pub scale: String,
+    pub request: String,
+}
+
+/// Multi-view step 2: turn descriptions into a parts list (JSON).
+pub struct PlanJob {
+    pub host: String,
+    pub model: String,
+    pub system: String,
+    pub user: String,
+}
+
 pub enum Request {
     ListModels(String),
     RemoteModels,
     CheckKey,
     Chat(Box<ChatJob>),
+    Describe(Box<DescribeJob>),
+    Plan(Box<PlanJob>),
 }
 
 #[derive(Debug)]
@@ -67,6 +87,10 @@ pub enum Event {
     /// End of an answer; `commands` are any not already sent in a Delta.
     Done { reply: String, commands: Vec<Command>, secs: f32, usage: Option<Usage>, model: String },
     Error(String),
+    /// Multi-view: every picture's description (view, text or error), and the cost so far.
+    DescribedAll { results: Vec<(String, Result<String, String>)>, usage: Option<Usage> },
+    /// Multi-view: the planner's raw answer.
+    Planned { text: Result<String, String>, usage: Option<Usage>, model: String },
 }
 
 pub struct Client {
@@ -93,6 +117,17 @@ impl Client {
                         Request::Chat(job) => {
                             cancel2.store(false, Ordering::Relaxed);
                             run_chat(&agent, *job, &ev_tx, &repaint, &cancel2)
+                        }
+                        Request::Describe(job) => {
+                            cancel2.store(false, Ordering::Relaxed);
+                            describe_all(&agent, *job, &ev_tx, &repaint, &cancel2)
+                        }
+                        Request::Plan(job) => {
+                            let (text, usage) = match plan(&agent, &job) {
+                                Ok((t, u)) => (Ok(t), u),
+                                Err(e) => (Err(e), None),
+                            };
+                            Event::Planned { text, usage, model: job.model.clone() }
                         }
                     };
                     let _ = ev_tx.send(ev);
@@ -212,8 +247,15 @@ fn describe_image(agent: &ureq::Agent, host: &str, model: &str, image_b64: &str,
     if !request.trim().is_empty() {
         prompt += &format!("\nThe user wants: {request}");
     }
+    describe_with(agent, host, model, image_b64, &prompt).map(|(t, _)| t)
+}
+
+/// Asks a vision model about one picture; returns (text, usage).
+fn describe_with(agent: &ureq::Agent, host: &str, model: &str, image_b64: &str, prompt: &str) -> Result<(String, Option<Usage>), String> {
+    let usage;
     let text = if openrouter::is_remote(model) {
-        let (msg, _) = openrouter::complete(agent, model, &[openrouter::image_message(&prompt, image_b64)], &openrouter::Opts { temperature: 0.2, ..Default::default() })?;
+        let (msg, u) = openrouter::complete(agent, model, &[openrouter::image_message(prompt, image_b64)], &openrouter::Opts { temperature: 0.2, ..Default::default() })?;
+        usage = u;
         msg["content"].as_str().unwrap_or("").to_string()
     } else {
         let body = json!({
@@ -228,6 +270,7 @@ fn describe_image(agent: &ureq::Agent, host: &str, model: &str, image_b64: &str,
         if let Some(e) = v["error"].as_str() {
             return Err(format!("{model}: {e}"));
         }
+        usage = Some(Usage { prompt_tokens: v["prompt_eval_count"].as_u64().unwrap_or(0), completion_tokens: v["eval_count"].as_u64().unwrap_or(0), cost: None });
         v["message"]["content"].as_str().unwrap_or("").to_string()
     };
     let text = match text.find("</think>") {
@@ -237,8 +280,64 @@ fn describe_image(agent: &ureq::Agent, host: &str, model: &str, image_b64: &str,
     if text.is_empty() {
         Err(format!("{model} returned an empty description"))
     } else {
-        Ok(text)
+        Ok((text, usage))
     }
+}
+
+fn add_usage(total: &mut Option<Usage>, u: Option<Usage>) {
+    if let Some(u) = u {
+        let t = total.get_or_insert_with(Usage::default);
+        t.prompt_tokens += u.prompt_tokens;
+        t.completion_tokens += u.completion_tokens;
+        t.cost = match (t.cost, u.cost) {
+            (Some(a), Some(b)) => Some(a + b),
+            (a, b) => a.or(b),
+        };
+    }
+}
+
+fn describe_all(agent: &ureq::Agent, job: DescribeJob, tx: &Sender<Event>, repaint: &dyn Fn(), cancel: &AtomicBool) -> Event {
+    let mut results = vec![];
+    let mut usage = None;
+    for (i, (img, view)) in job.pictures.iter().take(crate::multiview::MAX_PICTURES).enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Event::Error("cancelled".into());
+        }
+        let _ = tx.send(Event::Note(format!("{} is reading picture {} ({view})...", openrouter::model_id(&job.model), i + 1)));
+        repaint();
+        let prompt = crate::multiview::describe_prompt(view, &job.scale, &job.request);
+        let r = describe_with(agent, &job.host, &job.model, img, &prompt).map(|(t, u)| {
+            add_usage(&mut usage, u);
+            t
+        });
+        results.push((view.clone(), r));
+    }
+    Event::DescribedAll { results, usage }
+}
+
+/// One non-streamed JSON answer from the planner.
+fn plan(agent: &ureq::Agent, job: &PlanJob) -> Result<(String, Option<Usage>), String> {
+    let messages = vec![json!({"role": "system", "content": job.system}), json!({"role": "user", "content": job.user})];
+    if openrouter::is_remote(&job.model) {
+        let (msg, u) = openrouter::complete(agent, &job.model, &messages, &openrouter::Opts { temperature: 0.2, json: true, ..Default::default() })?;
+        return Ok((msg["content"].as_str().unwrap_or("").to_string(), u));
+    }
+    let body = json!({
+        "model": job.model,
+        "messages": messages,
+        "stream": false,
+        "format": crate::multiview::plan_schema(),
+        "think": false,
+        "keep_alive": "30m",
+        "options": {"temperature": 0.2, "num_ctx": 8192}
+    });
+    let mut resp = agent.post(&format!("{}/api/chat", job.host)).send_json(&body).map_err(|e| friendly_error(&e.to_string(), &job.model))?;
+    let v: Value = resp.body_mut().read_json().map_err(|e| format!("bad response from {}: {e}", job.model))?;
+    if let Some(e) = v["error"].as_str() {
+        return Err(format!("{}: {e}", job.model));
+    }
+    let usage = Some(Usage { prompt_tokens: v["prompt_eval_count"].as_u64().unwrap_or(0), completion_tokens: v["eval_count"].as_u64().unwrap_or(0), cost: None });
+    Ok((v["message"]["content"].as_str().unwrap_or("").to_string(), usage))
 }
 
 fn build_messages(job: &ChatJob, prompt: &str) -> Vec<Value> {
@@ -559,6 +658,53 @@ mod tests {
         }
         let seen = h.join().unwrap();
         assert!(seen[0].contains("anthropic/claude-haiku-4.5") && seen[0].contains("json_object"));
+    }
+
+    /// A fake Ollama for the multi-view steps: pictures get a description, planning gets parts.
+    fn fake_multiview(requests: usize) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let h = std::thread::spawn(move || {
+            let mut seen = vec![];
+            for _ in 0..requests {
+                let Ok(mut rq) = server.recv() else { break };
+                let mut raw = String::new();
+                let _ = std::io::Read::read_to_string(rq.as_reader(), &mut raw);
+                let v: Value = serde_json::from_str(&raw).unwrap_or_default();
+                let content = v["messages"].as_array().and_then(|m| m.last()).map(|m| m["content"].as_str().unwrap_or("").to_string()).unwrap_or_default();
+                seen.push(content.chars().take(60).collect());
+                let reply = if v["messages"][0]["images"].is_array() {
+                    json!({"message": {"content": "a round table top on one central post"}, "prompt_eval_count": 50, "eval_count": 9})
+                } else {
+                    json!({"message": {"content": "{\"parts\":[{\"name\":\"top\",\"approach\":\"flat tube\",\"size\":[1,0.05,1],\"position\":[0,0.75,0]},{\"name\":\"post\",\"approach\":\"tube\",\"size\":[0.1,0.7,0.1],\"position\":[0,0.37,0]}]}"}, "prompt_eval_count": 300, "eval_count": 80})
+                };
+                let _ = rq.respond(tiny_http::Response::from_string(reply.to_string()));
+            }
+            seen
+        });
+        (addr, h)
+    }
+
+    #[test]
+    fn multiview_describe_then_plan() {
+        let (host, h) = fake_multiview(3);
+        let (tx, rx) = channel();
+        let job = DescribeJob { host: host.clone(), model: "qwen2.5vl:7b".into(), pictures: vec![("AAAA".into(), "Front".into()), ("BBBB".into(), "Top".into())], scale: "1 m wide".into(), request: "a table".into() };
+        let ev = describe_all(&make_agent(), job, &tx, &|| {}, &AtomicBool::new(false));
+        let Event::DescribedAll { results, usage } = ev else { panic!("{ev:?}") };
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[1].0, "Top");
+        assert!(results[0].1.as_ref().unwrap().contains("table top"));
+        assert_eq!(usage.unwrap().completion_tokens, 18, "usage adds up over pictures");
+        assert_eq!(rx.try_iter().filter(|e| matches!(e, Event::Note(_))).count(), 2);
+        let descs: Vec<(String, String)> = results.into_iter().map(|(v, r)| (v, r.unwrap())).collect();
+        let plan_job = PlanJob { host, model: "qwen3:8b".into(), system: crate::multiview::plan_system_prompt(), user: crate::multiview::plan_user_prompt(&descs, "1 m wide", "a table") };
+        let (text, _) = plan(&make_agent(), &plan_job).unwrap();
+        let parts = crate::multiview::parse_parts(&text).unwrap();
+        assert_eq!(parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["top", "post"]);
+        let seen = h.join().unwrap();
+        assert!(seen[0].contains("front view") && seen[1].contains("top view"), "{seen:?}");
+        assert!(seen[2].contains("The user wants: a table"), "{seen:?}");
     }
 
     #[test]

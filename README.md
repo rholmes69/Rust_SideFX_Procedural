@@ -65,6 +65,11 @@ The **AI Copilot** panel (left; toggle with Ctrl+Space) builds and edits the net
   `%APPDATA%\ProcForge\settings.json`, never in the project.
 - **Pictures**: drop 1-9 images (or use *Pictures...*); a vision model describes them and the
   builder model turns the description into nodes.
+- **Pictures to model** (Copilot panel): add 1-9 views of one object, tag each (Front, Back,
+  Left, Right, Top, Bottom, Iso, Detail), give a scale ("the base is 40 cm wide"), and pick a model
+  for each step: a vision model reads every view, a planner merges them into an editable parts
+  table (name, how to make it, size, centre, copies, colour), and a builder makes each part as its
+  own Subnet, merged into OUT as one undo step.
 - **Check and fix**: after each answer the network is cooked; errors go back to the model for
   one correction round. Each answer is a single undo step.
 - **Instant commands** need no model: "undo", "frame", "delete box1", "display OUT",

@@ -155,6 +155,21 @@ impl CopilotState {
         }
     }
 
+    pub fn send_request(&self, r: Request) {
+        self.send(r);
+    }
+
+    /// Stops the request that is running.
+    pub fn cancel(&self) {
+        if let Some(c) = &self.client {
+            c.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    pub fn vision_model_name(&self) -> Option<String> {
+        self.vision_model()
+    }
+
     fn save_settings(&mut self) {
         if let Err(e) = self.settings.save() {
             self.note(Role::Error, e);
@@ -227,6 +242,14 @@ impl App {
         };
         for ev in events {
             let ev = match ev {
+                Event::DescribedAll { .. } | Event::Planned { .. } => {
+                    self.mv_event(ev);
+                    continue;
+                }
+                Event::Delta { .. } | Event::Done { .. } | Event::Error(_) | Event::Note(_) | Event::Described { .. } if self.mv.stage != super::multiview_ui::Stage::Idle => {
+                    self.mv_event(ev);
+                    continue;
+                }
                 Event::Delta { .. } | Event::Done { .. } | Event::Error(_) | Event::Note(_) | Event::Described { .. } if self.copilot.bench.is_some() => {
                     self.bench_event(ev);
                     continue;
@@ -234,6 +257,8 @@ impl App {
                 other => other,
             };
             match ev {
+                // handled above by the multi-view window
+                Event::DescribedAll { .. } | Event::Planned { .. } => {}
                 Event::Models(Ok(ms)) => {
                     let n = ms.iter().filter(|m| m.completion).count();
                     self.copilot.models_status = if n == 0 {
@@ -502,7 +527,7 @@ impl App {
 
     /// Accepts pictures dropped anywhere on the window while the Copilot is open.
     pub(super) fn copilot_drops(&mut self, ctx: &egui::Context) {
-        if !self.copilot.open {
+        if !self.copilot.open && !self.mv.open {
             return;
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
@@ -523,7 +548,11 @@ impl App {
                 _ => continue,
             };
             let name = f.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or(f.name.clone());
-            self.add_picture(ctx, name, &bytes);
+            if self.mv.open {
+                self.mv_add_picture(ctx, name, &bytes);
+            } else {
+                self.add_picture(ctx, name, &bytes);
+            }
         }
     }
 
@@ -783,6 +812,9 @@ impl App {
                         }
                     }
                 }
+            }
+            if ui.button("Pictures to model...").on_hover_text("Several views of one object > parts table > one subnet per part").clicked() {
+                self.mv.open = true;
             }
             if ui.add_enabled(!busy && !self.copilot.entries.is_empty(), egui::Button::new("Clear chat")).clicked() {
                 self.copilot.entries.clear();
