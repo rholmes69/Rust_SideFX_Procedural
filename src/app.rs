@@ -4,6 +4,7 @@
 mod copilot_ui;
 mod network;
 mod params;
+mod sheet;
 mod viewport;
 
 use crate::autosave;
@@ -44,6 +45,7 @@ pub struct App {
     frame_pending: bool,
 
     net: NetView,
+    sheet: sheet::SheetState,
     /// Size of the network editor last frame.
     net_size: egui::Vec2,
     wire_from: Option<NodeId>,
@@ -85,6 +87,7 @@ impl App {
             show_grid: true,
             frame_pending: true,
             net: NetView::default(),
+            sheet: sheet::SheetState::default(),
             net_size: egui::vec2(500.0, 400.0),
             wire_from: None,
             tab_menu: None,
@@ -662,7 +665,7 @@ impl eframe::App for App {
                     .default_height(330.0)
                     .min_height(120.0)
                     .show_inside(ui, |ui| {
-                        self.params_ui(ui);
+                        self.right_top_ui(ui);
                         // keep the panel's height fixed so the network doesn't jump around
                         ui.allocate_space(ui.available_size());
                     });

@@ -76,6 +76,7 @@ fn category_color(cat: &str) -> Color32 {
         "Generate" => Color32::from_rgb(70, 110, 160),
         "Modify" => Color32::from_rgb(95, 125, 85),
         "Copy" => Color32::from_rgb(150, 105, 60),
+        "Attribute" => Color32::from_rgb(55, 125, 125),
         _ => Color32::from_rgb(105, 95, 135),
     }
 }
