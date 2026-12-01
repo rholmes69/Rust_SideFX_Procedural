@@ -393,6 +393,10 @@ impl App {
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for f in dropped {
+            let is_picture = f.path.as_ref().and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_ascii_lowercase()).is_none_or(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg"));
+            if !is_picture {
+                continue; // networks and other files are handled elsewhere
+            }
             let bytes = match (&f.bytes, &f.path) {
                 (Some(b), _) => b.to_vec(),
                 (None, Some(p)) => match std::fs::read(p) {
