@@ -5,6 +5,7 @@ mod copilot_ui;
 mod network;
 mod params;
 mod sheet;
+mod subnet;
 mod timeline;
 mod viewport;
 
@@ -54,6 +55,8 @@ pub struct App {
     /// Where the 3D view was drawn last frame (for flipbook captures).
     viewport_rect: egui::Rect,
     quit_after_flip: bool,
+    /// Networks above the subnet being edited (empty at the root).
+    levels: Vec<subnet::Level>,
     /// Size of the network editor last frame.
     net_size: egui::Vec2,
     wire_from: Option<NodeId>,
@@ -101,6 +104,7 @@ impl App {
             flip: None,
             viewport_rect: egui::Rect::NOTHING,
             quit_after_flip: false,
+            levels: Vec::new(),
             net_size: egui::vec2(500.0, 400.0),
             wire_from: None,
             tab_menu: None,
@@ -134,7 +138,11 @@ impl App {
     // ---------- document ----------
 
     fn is_dirty(&self) -> bool {
-        self.snapshot != self.saved_snapshot
+        if self.levels.is_empty() {
+            self.snapshot != self.saved_snapshot
+        } else {
+            document::to_json(&self.root_graph()) != self.saved_snapshot
+        }
     }
 
     fn confirm_discard(&self) -> bool {
@@ -153,6 +161,8 @@ impl App {
         if self.is_dirty() {
             self.autosave_now();
         }
+        self.levels.clear();
+        self.cooker.subnet_inputs.clear();
         self.graph = g;
         self.cooker.clear();
         self.path = path;
@@ -208,9 +218,10 @@ impl App {
             self.status = format!("Could not make a backup of {}: {e}", p.display());
             return;
         }
-        match document::save(&p, &self.graph) {
+        let root = self.root_graph();
+        match document::save(&p, &root) {
             Ok(()) => {
-                self.saved_snapshot = document::to_json(&self.graph);
+                self.saved_snapshot = document::to_json(&root);
                 self.status = format!("Saved {}", p.display());
                 self.remember_recent(&p);
                 self.path = Some(p);
@@ -251,7 +262,7 @@ impl App {
     }
 
     fn autosave_now(&mut self) {
-        let json = document::to_json(&self.graph);
+        let json = document::to_json(&self.root_graph());
         if let Some(s) = &mut self.autosave {
             match s.save(&json, self.path.as_deref()) {
                 Ok(true) => self.status = "Autosaved".into(),
@@ -525,6 +536,14 @@ impl App {
                         ui.close_menu();
                         self.net.find = Some(network::FindState { query: String::new(), focus: true });
                     }
+                    if ui.add_enabled(!self.selection().is_empty(), egui::Button::new("Collapse into subnet   Shift+C")).clicked() {
+                        ui.close_menu();
+                        self.collapse_selection();
+                    }
+                    if ui.add_enabled(!self.levels.is_empty(), egui::Button::new("Up out of the subnet   U")).clicked() {
+                        ui.close_menu();
+                        self.climb();
+                    }
                     if ui.button("Layout   L").clicked() {
                         ui.close_menu();
                         self.layout_selection();
@@ -652,7 +671,8 @@ impl App {
 
     fn update_title(&mut self, ctx: &egui::Context) {
         let name = self.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "untitled".into());
-        let title = format!("ProcForge - {name}{}", if self.is_dirty() { " *" } else { "" });
+        let inside = if self.levels.is_empty() { String::new() } else { format!(" - {}", self.path_names().join(" / ")) };
+        let title = format!("ProcForge - {name}{}{inside}", if self.is_dirty() { " *" } else { "" });
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
@@ -673,6 +693,7 @@ impl eframe::App for App {
         }
         self.tick_playback(ctx);
         self.network_drops(ctx);
+        self.refresh_subnet_context();
         self.poll_copilot();
         self.copilot_drops(ctx);
         self.run_pending_copilot();

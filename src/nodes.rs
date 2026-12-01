@@ -54,6 +54,29 @@ pub enum NodeKind {
     Merge,
     Switch { index: u32 },
     Null,
+    /// A node containing its own network; `params` are its promoted parameters and
+    /// `asset` names the library asset it is an instance of.
+    Subnet {
+        #[serde(default)]
+        asset: Option<String>,
+        graph: Box<crate::graph::Graph>,
+        #[serde(default)]
+        params: std::collections::BTreeMap<String, f32>,
+    },
+    /// Inside a subnet: the geometry wired into the subnet's input `index` (0 = first).
+    SubnetInput { index: u32 },
+}
+
+/// A new subnet: input1 -> OUT.
+pub fn default_subnet() -> NodeKind {
+    let mut g = crate::graph::Graph::default();
+    let i = g.add(NodeKind::SubnetInput { index: 0 }, [0.0, 0.0]);
+    g.rename(i, "input1");
+    let o = g.add(NodeKind::Null, [0.0, 80.0]);
+    g.rename(o, "OUT");
+    let _ = g.connect(i, o, 0);
+    g.display = Some(o);
+    NodeKind::Subnet { asset: None, graph: Box::new(g), params: Default::default() }
 }
 
 /// What a node accepts on its input side.
@@ -104,6 +127,8 @@ impl NodeKind {
             Merge,
             Switch { index: 0 },
             Null,
+            default_subnet(),
+            SubnetInput { index: 0 },
         ]
     }
 
@@ -147,6 +172,8 @@ impl NodeKind {
             Merge => "Merge",
             Switch { .. } => "Switch",
             Null => "Null",
+            Subnet { .. } => "Subnet",
+            SubnetInput { .. } => "SubnetInput",
         }
     }
 
@@ -157,7 +184,7 @@ impl NodeKind {
             Boolean { .. } => "Combine",
             Scatter { .. } | CopyToPoints { .. } | CopyTransform { .. } => "Copy",
             Normal | AttribCreate { .. } | AttribRandomize { .. } | PointExpression { .. } => "Attribute",
-            Merge | Switch { .. } | Null => "Combine",
+            Merge | Switch { .. } | Null | Subnet { .. } | SubnetInput { .. } => "Combine",
             _ => "Modify",
         }
     }
@@ -197,6 +224,8 @@ impl NodeKind {
             Merge => "Combines any number of inputs",
             Switch { .. } => "Passes through one of its inputs",
             Null => "Does nothing; a handy output marker",
+            Subnet { .. } => "A node holding its own network (dive in with I or double-click)",
+            SubnetInput { .. } => "Inside a subnet: the geometry wired into the subnet's input",
         }
     }
 
@@ -208,14 +237,19 @@ impl NodeKind {
             Sweep { .. } => Inputs::Fixed(&["Path", "Profile (optional)"]),
             Revolve { .. } => Inputs::Fixed(&["Profile"]),
             CopyToPoints { .. } => Inputs::Fixed(&["Geometry to copy", "Target points"]),
-            Merge | Switch { .. } => Inputs::Variadic,
+            Merge | Switch { .. } | Subnet { .. } => Inputs::Variadic,
+            SubnetInput { .. } => Inputs::Fixed(&[]),
             _ => Inputs::Fixed(&["Input"]),
         }
     }
 
     /// Does the node read the frame by itself (not through a parameter expression)?
     pub fn uses_time(&self) -> bool {
-        matches!(self, NodeKind::PointExpression { expr, .. } if crate::expr::uses_time(expr))
+        match self {
+            NodeKind::PointExpression { expr, .. } => crate::expr::uses_time(expr),
+            NodeKind::Subnet { graph, .. } => graph.uses_time(),
+            _ => false,
+        }
     }
 
     /// Hash of anything outside the parameters that changes the result
@@ -224,6 +258,11 @@ impl NodeKind {
         if let NodeKind::File { path, .. } = self {
             if let Ok(t) = std::fs::metadata(path).and_then(|m| m.modified()) {
                 t.hash(h);
+            }
+        }
+        if let NodeKind::Subnet { graph, .. } = self {
+            for n in &graph.nodes {
+                n.kind.hash_external(h);
             }
         }
     }
@@ -340,6 +379,17 @@ pub fn cook_at(kind: &NodeKind, inputs: &[Option<Arc<Geo>>], frame: f32) -> Resu
             }
         }
         Null => input(inputs, 0).cloned().unwrap_or_default(),
+        Subnet { graph, params, .. } => {
+            let mut inner = (**graph).clone();
+            inner.parent_params = params.clone();
+            let out = inner.output_node().ok_or("the subnet is empty")?;
+            let mut c = crate::graph::Cooker::default();
+            c.frame = frame;
+            c.subnet_inputs = inputs.to_vec();
+            let name = inner.node(out).map(|n| n.name.clone()).unwrap_or_default();
+            (*c.cook(&inner, out).map_err(|e| format!("inside ({name}): {e}"))?).clone()
+        }
+        SubnetInput { .. } => return Err("SubnetInput only works inside a subnet".into()),
     };
     if !g.attrs_consistent() {
         return Err("internal error: a point attribute has the wrong number of values".into());
@@ -373,7 +423,7 @@ mod tests {
     #[test]
     fn every_generator_cooks_without_inputs() {
         for k in NodeKind::catalog() {
-            if k.inputs() == Inputs::Fixed(&[]) && !matches!(k, NodeKind::File { .. }) {
+            if k.inputs() == Inputs::Fixed(&[]) && !matches!(k, NodeKind::File { .. } | NodeKind::SubnetInput { .. }) {
                 let g = cook(&k, &[]).unwrap_or_else(|e| panic!("{}: {e}", k.type_name()));
                 assert!(!g.points.is_empty(), "{}", k.type_name());
             }

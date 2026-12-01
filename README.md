@@ -15,13 +15,13 @@ ProcForge is an independent, original project.
   bottom port to another node's input to wire them, and drop a wire on empty space to
   add a node that's already connected. Click the **right strip** of a node to set the
   display flag and the **left strip** to bypass it.
-- **32 node types**
+- **34 node types**
   - Generate: Box, Sphere, Tube (cylinder/cone), Torus, Grid, Circle, Line, Curve, File (OBJ/STL)
   - Modify: Transform, Mountain (fractal noise), Twist, Subdivide (Catmull-Clark),
     PolyExtrude, PolyBevel (chamfer or rounded), Sweep, Revolve, Color, Mirror, Fuse, Reverse
   - Attribute: Normal, Attribute Create, Attribute Randomize, Point Expression
   - Copy: Scatter (writes `N` and `pscale`), Copy to Points (scales by `pscale`, aligns to `N`), Copy and Transform
-  - Combine: Boolean (union / subtract / intersect, watertight results), Merge, Switch, Null
+  - Combine: Boolean (union / subtract / intersect, watertight results), Merge, Switch, Null, Subnet, SubnetInput
 - **Cooking with a cache**: only nodes whose parameters or inputs changed re-cook. Errors
   show up as red nodes with a tooltip.
 - **Attributes and spreadsheet**: point attributes (`N`, `pscale` and your own float or vector
@@ -38,6 +38,11 @@ ProcForge is an independent, original project.
   plays (Space), steps (Left / Right), scrubs and shows the selected node's keys; the frame range is
   saved with the network. **Flipbook...** saves every frame as PNG, plus `flipbook.mp4` when ffmpeg
   is installed.
+- **Subnets and assets**: select nodes and press **Shift+C** to collapse them into a Subnet;
+  double-click it (or press **I**) to go inside and **U** (or the path bar) to come back. Inside,
+  right-click a parameter > *Promote to subnet* to expose it on the subnet. *Save as asset* puts the
+  subnet in your library (`%APPDATA%\ProcForge\assets`); assets appear in the Tab menu, and saving an
+  asset again updates every instance (instances keep their own parameter values).
 - **Viewport**: shaded OpenGL view with smooth/hard edges, wireframe and point overlays,
   a ground grid, frame (F) and home (H).
 - **Files**: `.procforge` network files (versioned JSON, saved atomically), OBJ/STL import

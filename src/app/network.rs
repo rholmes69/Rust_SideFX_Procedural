@@ -61,6 +61,8 @@ impl Default for NetView {
 }
 
 pub struct TabMenu {
+    /// Asset names in the library (read when the menu opens).
+    pub assets: Vec<String>,
     pub screen: Pos2,
     pub graph_pos: [f32; 2],
     pub filter: String,
@@ -409,6 +411,7 @@ impl App {
         let mut start_wire: Option<NodeId> = None;
         let mut detach: Option<(NodeId, usize, NodeId)> = None;
         let mut hovered_err: Option<String> = None;
+        let mut dive_into: Option<NodeId> = None;
         let additive = mods.shift || mods.ctrl;
         for n in &self.graph.nodes {
             let r = rect_of(n.id).unwrap();
@@ -424,6 +427,9 @@ impl App {
             }
             if body.clicked() {
                 click = Some(if additive { Click::Toggle(n.id) } else { Click::Only(n.id) });
+            }
+            if body.double_clicked() && matches!(n.kind, NodeKind::Subnet { .. }) {
+                dive_into = Some(n.id);
             }
             if body.secondary_clicked() && !self.is_sel(n.id) {
                 click = Some(Click::Only(n.id));
@@ -493,6 +499,10 @@ impl App {
         }
 
         // ---- apply ----
+        if let Some(id) = dive_into {
+            self.dive(id);
+            return;
+        }
         match click {
             Some(Click::Only(id)) => self.select_only(id),
             Some(Click::Toggle(id)) => self.toggle_sel(id),
@@ -678,9 +688,31 @@ impl App {
         if self.graph.nodes.is_empty() {
             painter.text(rect.center(), Align2::CENTER_CENTER, "Press Tab (or right-click) to add a node", FontId::proportional(15.0), Color32::from_gray(150));
         }
+        // path bar: root / subnet / ... (click a level to go back up to it)
+        let names = self.path_names();
+        let mut x = rect.left() + 8.0;
+        let mut go_up: Option<usize> = None;
+        for (depth, name) in names.iter().enumerate() {
+            let last = depth + 1 == names.len();
+            let col = if last { Color32::from_gray(200) } else { Color32::from_rgb(120, 170, 255) };
+            let r = painter.text(pos2(x, rect.top() + 6.0), Align2::LEFT_TOP, name, FontId::proportional(13.0), col);
+            if !last && ui.interact(r, Id::new(("path", depth)), Sense::click()).on_hover_text("Go back up to this network").clicked() {
+                go_up = Some(depth);
+            }
+            x = r.right() + 4.0;
+            if !last {
+                let s = painter.text(pos2(x, rect.top() + 6.0), Align2::LEFT_TOP, "/", FontId::proportional(13.0), Color32::from_gray(110));
+                x = s.right() + 4.0;
+            }
+        }
         let n_sel = self.net.multi.len();
-        let header = if n_sel > 1 { format!("Network   {n_sel} selected") } else { "Network".to_string() };
-        painter.text(rect.left_top() + vec2(8.0, 6.0), Align2::LEFT_TOP, header, FontId::proportional(13.0), Color32::from_gray(140));
+        if n_sel > 1 {
+            painter.text(pos2(x + 10.0, rect.top() + 6.0), Align2::LEFT_TOP, format!("{n_sel} selected"), FontId::proportional(13.0), Color32::from_gray(140));
+        }
+        if let Some(d) = go_up {
+            self.climb_to(d);
+            return;
+        }
 
         // ---- keyboard + menu triggers ----
         let typing = ui.ctx().wants_keyboard_input();
@@ -699,6 +731,22 @@ impl App {
             }
             if !typing && self.tab_menu.is_none() && self.net.find.is_none() {
                 let gp = self.net.to_graph(origin, hp);
+                let (dive, up, collapse) = ui.input(|i| {
+                    (i.modifiers.is_none() && i.key_pressed(Key::I), i.modifiers.is_none() && i.key_pressed(Key::U), i.modifiers.shift_only() && i.key_pressed(Key::C))
+                });
+                if dive {
+                    if let Some(id) = self.selected.filter(|id| matches!(self.graph.node(*id).map(|n| &n.kind), Some(NodeKind::Subnet { .. }))) {
+                        self.dive(id);
+                        return;
+                    }
+                }
+                if up && !self.levels.is_empty() {
+                    self.climb();
+                    return;
+                }
+                if collapse {
+                    self.collapse_selection();
+                }
                 let (del, f, l, n, b) = ui.input(|i| {
                     let plain = i.modifiers.is_none();
                     (
@@ -853,7 +901,8 @@ impl App {
     fn open_tab_menu(&mut self, screen: Pos2, graph_pos: [f32; 2], connect_from: Option<NodeId>) {
         let take_display = connect_from.is_none() && self.selected.is_some() && self.selected == self.graph.display;
         let connect_from = connect_from.or(self.selected);
-        self.tab_menu = Some(TabMenu { screen, graph_pos, filter: String::new(), focus: true, connect_from, take_display });
+        let assets = crate::assets::list(&crate::assets::default_dir());
+        self.tab_menu = Some(TabMenu { assets, screen, graph_pos, filter: String::new(), focus: true, connect_from, take_display });
     }
 
     fn frame_network(&mut self, rect: Rect) {
@@ -884,6 +933,7 @@ impl App {
         let Some(menu) = &mut self.tab_menu else { return };
         let mut chosen: Option<NodeKind> = None;
         let mut special: Option<&str> = None;
+        let mut asset_error: Option<String> = None;
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
         let area = egui::Area::new(Id::new("tab_menu")).fixed_pos(menu.screen).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -914,6 +964,18 @@ impl App {
                             }
                         }
                     }
+                    let assets: Vec<&String> = menu.assets.iter().filter(|a| f.is_empty() || a.to_ascii_lowercase().contains(&f)).collect();
+                    if !assets.is_empty() {
+                        ui.label(egui::RichText::new("Assets").small().color(Color32::from_rgb(200, 160, 230)));
+                        for a in assets {
+                            if ui.selectable_label(false, a.as_str()).on_hover_text("An instance of your library asset").clicked() {
+                                match crate::assets::instance(&crate::assets::default_dir(), a) {
+                                    Ok(k) => chosen = Some(k),
+                                    Err(e) => asset_error = Some(e),
+                                }
+                            }
+                        }
+                    }
                     let extras = [("Sticky Note", "note", "N"), ("Network Box", "box", "B")];
                     let shown: Vec<_> = extras.iter().filter(|(l, _, _)| f.is_empty() || l.to_ascii_lowercase().contains(&f)).collect();
                     if !shown.is_empty() {
@@ -934,6 +996,9 @@ impl App {
             && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area.response.rect.contains(p));
         if clicked_outside {
             close = true;
+        }
+        if let Some(e) = asset_error {
+            self.status = e;
         }
         if let Some(kind) = chosen {
             let menu = self.tab_menu.take().unwrap();
@@ -960,8 +1025,15 @@ impl App {
                 pos = [n.pos[0], n.pos[1] + 70.0];
             }
         }
-        let name = kind.type_name();
+        let name = match &kind {
+            NodeKind::Subnet { asset: Some(a), .. } => a.clone(),
+            k => k.type_name().to_string(),
+        };
+        let asset_name = matches!(&kind, NodeKind::Subnet { asset: Some(_), .. }).then(|| name.clone());
         let id = self.graph.add(kind, pos);
+        if let Some(a) = asset_name {
+            self.graph.rename(id, &a.to_ascii_lowercase().replace(' ', "_"));
+        }
         if let Some(f) = from {
             let _ = self.graph.connect(f, id, 0);
             if menu.take_display || self.graph.display == Some(f) {
