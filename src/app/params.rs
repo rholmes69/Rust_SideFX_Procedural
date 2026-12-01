@@ -152,7 +152,32 @@ fn kind_ui(ui: &mut Ui, kind: &mut NodeKind) {
             bool_row(ui, "Keep original", keep_original);
         }
         Fuse { distance } => f32_row(ui, "Distance", distance, 0.0005, 0.0..=100.0),
-        Reverse | Merge | Null => {
+        AttribCreate { name, vector, value } => {
+            ui.label("Name");
+            ui.text_edit_singleline(name);
+            ui.end_row();
+            bool_row(ui, "Vector", vector);
+            if *vector {
+                vec3_row(ui, "Value", value, 0.01);
+            } else {
+                f32_row(ui, "Value", &mut value[0], 0.01, -1.0e6..=1.0e6);
+            }
+        }
+        AttribRandomize { name, vector, min, max, seed } => {
+            ui.label("Name");
+            ui.text_edit_singleline(name);
+            ui.end_row();
+            bool_row(ui, "Vector", vector);
+            if *vector {
+                vec3_row(ui, "Min", min, 0.01);
+                vec3_row(ui, "Max", max, 0.01);
+            } else {
+                f32_row(ui, "Min", &mut min[0], 0.01, -1.0e6..=1.0e6);
+                f32_row(ui, "Max", &mut max[0], 0.01, -1.0e6..=1.0e6);
+            }
+            u32_row(ui, "Seed", seed, 0..=u32::MAX);
+        }
+        Reverse | Merge | Null | Normal => {
             ui.label(RichText::new("No parameters").weak());
             ui.end_row();
         }
@@ -160,10 +185,11 @@ fn kind_ui(ui: &mut Ui, kind: &mut NodeKind) {
             u32_row(ui, "Count", count, 0..=1_000_000);
             u32_row(ui, "Seed", seed, 0..=u32::MAX);
         }
-        CopyToPoints { scale, scale_jitter, seed } => {
+        CopyToPoints { scale, scale_jitter, seed, align } => {
             f32_row(ui, "Scale", scale, 0.01, 0.0..=1000.0);
             f32_row(ui, "Scale jitter", scale_jitter, 0.01, 0.0..=1.0);
             u32_row(ui, "Seed", seed, 0..=u32::MAX);
+            bool_row(ui, "Align to N", align);
         }
         CopyTransform { copies, translate, rotate, scale } => {
             u32_row(ui, "Copies", copies, 0..=10_000);
@@ -274,6 +300,10 @@ impl App {
                     b.y,
                     b.z
                 ));
+                if !g.attrs.is_empty() {
+                    let list: Vec<String> = g.attrs.iter().map(|(n, a)| format!("{n} ({})", if a.is_vector() { "vector" } else { "float" })).collect();
+                    ui.label(format!("Point attributes: {}", list.join(", ")));
+                }
                 if g.polygon_count() > 0 {
                     if g.is_closed_manifold() {
                         ui.label(format!("Watertight solid   volume {:.4}   area {:.4}", g.volume(), g.area()));

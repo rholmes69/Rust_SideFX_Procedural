@@ -29,7 +29,7 @@ pub fn scattered_spheres() -> Graph {
     let sc = add(&mut g, Scatter { count: 60, seed: 7 }, 170.0, 140.0);
     let sph = add(&mut g, Sphere { radius: 0.15, center: [0.0, 0.1, 0.0], rows: 10, cols: 16 }, 340.0, 70.0);
     let scol = add(&mut g, Color { color: [0.95, 0.55, 0.2], random: false, seed: 0 }, 340.0, 140.0);
-    let copy = add(&mut g, CopyToPoints { scale: 1.0, scale_jitter: 0.5, seed: 1 }, 260.0, 210.0);
+    let copy = add(&mut g, CopyToPoints { scale: 1.0, scale_jitter: 0.5, seed: 1, align: true }, 260.0, 210.0);
     let merge = add(&mut g, Merge, 90.0, 280.0);
     let out = add(&mut g, Null, 90.0, 350.0);
     wire(&mut g, grid, mtn, 0);

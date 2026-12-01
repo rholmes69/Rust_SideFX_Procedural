@@ -196,7 +196,10 @@ HOW TO BUILD WELL:
   named OUT that has display true. To change an existing model, edit parameters with set_params
   instead of rebuilding, and add new nodes after the displayed node.
 - CopyToPoints needs input 1 = the shape to copy and input 2 = points (from Scatter, or any
-  geometry's points). Scatter needs polygons. Subdivide smooths (2 iterations is plenty).
+  geometry's points). Scatter needs polygons and writes the point attributes N (surface normal)
+  and pscale (1). CopyToPoints scales each copy by pscale and, with align, stands it along N.
+  Vary sizes with AttribRandomize (name pscale) between Scatter and CopyToPoints.
+  Subdivide smooths (2 iterations is plenty).
 - Keep counts sensible (under 500 copies, rows/cols under 200).
 - Give every Color node a colour; use Color after a shape, before it is merged.
 

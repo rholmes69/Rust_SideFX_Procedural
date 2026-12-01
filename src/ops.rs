@@ -1,6 +1,6 @@
 //! Geometry operators used by the "Modify" and "Copy" nodes.
 
-use crate::geo::{Geo, Prim, Rng};
+use crate::geo::{AttrData, Geo, Prim, Rng};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use std::collections::HashMap;
 
@@ -91,7 +91,8 @@ pub fn subdivide(g: &Geo) -> Geo {
         .collect();
 
     let ne = epts.len() as u32;
-    let mut out = Geo { points: vpts, prims: Vec::new() };
+    // new topology: point attributes are not carried over
+    let mut out = Geo { points: vpts, ..Default::default() };
     out.points.extend(epts);
     out.points.extend(fpts);
     for (fi, p) in polys.iter().enumerate() {
@@ -117,7 +118,7 @@ pub fn subdivide(g: &Geo) -> Geo {
 /// single extruded polygon becomes a closed solid.
 pub fn poly_extrude(g: &Geo, distance: f32, inset: f32, output_back: bool) -> Geo {
     let inset = inset.clamp(0.0, 0.99);
-    let mut out = Geo { points: g.points.clone(), prims: Vec::new() };
+    let mut out = Geo { points: g.points.clone(), ..Default::default() };
     for p in &g.prims {
         if !p.closed || p.verts.len() < 3 {
             out.prims.push(p.clone());
@@ -209,7 +210,8 @@ pub fn twist(g: &Geo, angle_deg: f32) -> Geo {
     out
 }
 
-/// Random points on the surface, area weighted. Output is a point cloud.
+/// Random points on the surface, area weighted. Output is a point cloud with
+/// `N` (the surface normal) and `pscale` (1) attributes.
 pub fn scatter(g: &Geo, count: u32, seed: u32) -> Result<Geo, String> {
     let tris = g.triangles();
     let mut cum = Vec::with_capacity(tris.len());
@@ -224,6 +226,7 @@ pub fn scatter(g: &Geo, count: u32, seed: u32) -> Result<Geo, String> {
     }
     let mut rng = Rng::new(seed as u64);
     let mut out = Geo::default();
+    let mut normals = vec![];
     for _ in 0..count.min(MAX_POINTS as u32) {
         let r = rng.f32() * total;
         let i = cum.partition_point(|&c| c < r).min(tris.len() - 1);
@@ -231,21 +234,73 @@ pub fn scatter(g: &Geo, count: u32, seed: u32) -> Result<Geo, String> {
         let (u, v) = (rng.f32(), rng.f32());
         let su = u.sqrt();
         out.add_point(a * (1.0 - su) + b * (su * (1.0 - v)) + c * (su * v));
+        normals.push((b - a).cross(c - a).normalize_or(Vec3::Y));
     }
+    let n = out.points.len();
+    out.set_attr("N", AttrData::Vec3(normals))?;
+    out.set_attr("pscale", AttrData::Float(vec![1.0; n]))?;
     Ok(out)
 }
 
-/// One copy of `src` on every point of `targets`.
-pub fn copy_to_points(src: &Geo, targets: &Geo, scale: f32, jitter: f32, seed: u32) -> Result<Geo, String> {
+fn check_attr_name(name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(format!("'{name}' is not a valid attribute name (letters, digits, _)"));
+    }
+    if n == "P" {
+        return Err("P is the point position; move points with Transform instead".into());
+    }
+    Ok(n.to_string())
+}
+
+/// Sets a point attribute to a constant on every point.
+pub fn attrib_create(g: &Geo, name: &str, vector: bool, value: Vec3) -> Result<Geo, String> {
+    let name = check_attr_name(name)?;
+    let mut out = g.clone();
+    let n = out.points.len();
+    let data = if vector { AttrData::Vec3(vec![value; n]) } else { AttrData::Float(vec![value.x; n]) };
+    out.set_attr(&name, data)?;
+    Ok(out)
+}
+
+/// Random values between min and max per point (deterministic for a seed).
+pub fn attrib_randomize(g: &Geo, name: &str, vector: bool, min: Vec3, max: Vec3, seed: u32) -> Result<Geo, String> {
+    let name = check_attr_name(name)?;
+    let mut out = g.clone();
+    let mut rng = Rng::new(seed as u64 ^ 0xA77);
+    let n = out.points.len();
+    let data = if vector {
+        AttrData::Vec3((0..n).map(|_| Vec3::new(rng.f32(), rng.f32(), rng.f32()) * (max - min) + min).collect())
+    } else {
+        AttrData::Float((0..n).map(|_| min.x + rng.f32() * (max.x - min.x)).collect())
+    };
+    out.set_attr(&name, data)?;
+    Ok(out)
+}
+
+/// Point normals (area weighted) into the `N` attribute.
+pub fn compute_normals(g: &Geo) -> Geo {
+    let mut out = g.clone();
+    let n = out.point_normals();
+    out.attrs.insert("N".into(), AttrData::Vec3(n));
+    out
+}
+
+/// One copy of `src` on every point of `targets`, scaled by the target's `pscale`
+/// and, with `align`, turned so the copy's +Y follows the target's `N`.
+pub fn copy_to_points(src: &Geo, targets: &Geo, scale: f32, jitter: f32, seed: u32, align: bool) -> Result<Geo, String> {
     if src.points.len().saturating_mul(targets.points.len()) > MAX_POINTS {
         return Err(format!("too many copies ({} points); lower the count", src.points.len() * targets.points.len()));
     }
     let mut rng = Rng::new(seed as u64);
+    let pscale = targets.attrs.get("pscale");
+    let normal = targets.attrs.get("N").filter(|_| align);
     let mut out = Geo::default();
-    for &t in &targets.points {
-        let s = scale * (1.0 + jitter * (rng.f32() * 2.0 - 1.0));
+    for (i, &t) in targets.points.iter().enumerate() {
+        let s = scale * (1.0 + jitter * (rng.f32() * 2.0 - 1.0)) * pscale.map_or(1.0, |a| a.float(i));
+        let rot = normal.map_or(Quat::IDENTITY, |n| Quat::from_rotation_arc(Vec3::Y, n.vec3(i).normalize_or(Vec3::Y)));
         let mut c = src.clone();
-        c.transform(Mat4::from_scale_rotation_translation(Vec3::splat(s), Quat::IDENTITY, t));
+        c.transform(Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, t));
         out.merge(&c);
     }
     Ok(out)
@@ -370,7 +425,7 @@ mod tests {
     fn copies_multiply_points_and_prims() {
         let src = make_box(Vec3::ONE, Vec3::ZERO, 1);
         let pts = scatter(&make_grid(4.0, 4.0, Vec3::ZERO, 1, 1), 10, 2).unwrap();
-        let c = copy_to_points(&src, &pts, 0.5, 0.0, 0);
+        let c = copy_to_points(&src, &pts, 0.5, 0.0, 0, false);
         let c = c.unwrap();
         assert_eq!(c.points.len(), 8 * 10);
         assert_eq!(c.prims.len(), 6 * 10);
@@ -378,6 +433,48 @@ mod tests {
         let t = copy_transform(&src, 5, Vec3::X * 2.0, Vec3::ZERO, 1.0).unwrap();
         assert_eq!(t.prims.len(), 30);
         assert!((t.bounds().unwrap().1.x - 8.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn scatter_writes_normals_and_copies_use_pscale_and_n() {
+        let g = make_grid(2.0, 2.0, Vec3::ZERO, 2, 2);
+        let pts = scatter(&g, 10, 3).unwrap();
+        assert!(pts.attrs_consistent());
+        assert!((pts.attrs["N"].vec3(0) - Vec3::Y).length() < 1e-5);
+        // double every pscale: each unit-box copy gets 8x the volume
+        let pts2 = attrib_create(&pts, "pscale", false, Vec3::splat(2.0)).unwrap();
+        let unit = make_box(Vec3::ONE, Vec3::ZERO, 1);
+        let c = copy_to_points(&unit, &pts2, 1.0, 0.0, 0, true).unwrap();
+        assert!((c.volume() - 10.0 * 8.0).abs() < 1e-3);
+        // a tall box copied onto a point whose N is +X lies along X
+        let mut one = Geo::default();
+        one.add_point(Vec3::ZERO);
+        one.set_attr("N", AttrData::Vec3(vec![Vec3::X])).unwrap();
+        let tall = make_box(Vec3::new(0.2, 2.0, 0.2), Vec3::new(0.0, 1.0, 0.0), 1);
+        let (mn, mx) = copy_to_points(&tall, &one, 1.0, 0.0, 0, true).unwrap().bounds().unwrap();
+        assert!((mx.x - 2.0).abs() < 1e-4 && mn.x.abs() < 1e-4 && (mx.y - mn.y - 0.2).abs() < 1e-4);
+        // without align it stays upright
+        let (_, mx) = copy_to_points(&tall, &one, 1.0, 0.0, 0, false).unwrap().bounds().unwrap();
+        assert!((mx.y - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn attribute_nodes() {
+        let b = make_box(Vec3::ONE, Vec3::ZERO, 2);
+        let r = attrib_randomize(&b, "pscale", false, Vec3::splat(0.5), Vec3::splat(1.5), 9).unwrap();
+        let AttrData::Float(v) = &r.attrs["pscale"] else { panic!() };
+        assert!(v.iter().all(|x| (0.5..=1.5).contains(x)));
+        assert!(v.iter().any(|x| (x - v[0]).abs() > 1e-3), "values vary");
+        assert_eq!(r, attrib_randomize(&b, "pscale", false, Vec3::splat(0.5), Vec3::splat(1.5), 9).unwrap());
+        let c = attrib_create(&b, "up", true, Vec3::Y).unwrap();
+        assert!(c.attrs["up"].is_vector());
+        assert!(attrib_create(&b, "P", false, Vec3::ZERO).is_err());
+        assert!(attrib_create(&b, "my attr", false, Vec3::ZERO).is_err());
+        let n = compute_normals(&b);
+        assert!(n.attrs_consistent() && n.attrs["N"].vec3(0).length() > 0.99);
+        // topology-changing ops start without attributes, and stay consistent
+        assert!(subdivide(&n).attrs.is_empty());
+        assert!(poly_extrude(&n, 0.1, 0.0, false).attrs_consistent());
     }
 
     #[test]

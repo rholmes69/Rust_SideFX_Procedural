@@ -28,8 +28,18 @@ pub enum NodeKind {
     Mirror { axis: u32, keep_original: bool },
     Fuse { distance: f32 },
     Reverse,
+    Normal,
+    AttribCreate { name: String, vector: bool, value: [f32; 3] },
+    AttribRandomize { name: String, vector: bool, min: [f32; 3], max: [f32; 3], seed: u32 },
     Scatter { count: u32, seed: u32 },
-    CopyToPoints { scale: f32, scale_jitter: f32, seed: u32 },
+    CopyToPoints {
+        scale: f32,
+        scale_jitter: f32,
+        seed: u32,
+        /// Turn each copy so its +Y follows the target point's N (off in older files).
+        #[serde(default)]
+        align: bool,
+    },
     CopyTransform { copies: u32, translate: [f32; 3], rotate: [f32; 3], scale: f32 },
     Merge,
     Switch { index: u32 },
@@ -45,7 +55,7 @@ pub enum Inputs {
     Variadic,
 }
 
-pub const CATEGORIES: [&str; 4] = ["Generate", "Modify", "Copy", "Combine"];
+pub const CATEGORIES: [&str; 5] = ["Generate", "Modify", "Attribute", "Copy", "Combine"];
 
 impl NodeKind {
     /// Every node type with its default parameters, in menu order.
@@ -69,8 +79,11 @@ impl NodeKind {
             Mirror { axis: 0, keep_original: true },
             Fuse { distance: 0.001 },
             Reverse,
+            Normal,
+            AttribCreate { name: "pscale".into(), vector: false, value: [1.0, 0.0, 0.0] },
+            AttribRandomize { name: "pscale".into(), vector: false, min: [0.5; 3], max: [1.5; 3], seed: 0 },
             Scatter { count: 100, seed: 0 },
-            CopyToPoints { scale: 1.0, scale_jitter: 0.0, seed: 0 },
+            CopyToPoints { scale: 1.0, scale_jitter: 0.0, seed: 0, align: true },
             CopyTransform { copies: 5, translate: [1.0, 0.0, 0.0], rotate: [0.0; 3], scale: 1.0 },
             Merge,
             Switch { index: 0 },
@@ -103,6 +116,9 @@ impl NodeKind {
             Mirror { .. } => "Mirror",
             Fuse { .. } => "Fuse",
             Reverse => "Reverse",
+            Normal => "Normal",
+            AttribCreate { .. } => "AttribCreate",
+            AttribRandomize { .. } => "AttribRandomize",
             Scatter { .. } => "Scatter",
             CopyToPoints { .. } => "CopyToPoints",
             CopyTransform { .. } => "CopyTransform",
@@ -117,6 +133,7 @@ impl NodeKind {
         match self {
             Box { .. } | Sphere { .. } | Tube { .. } | Torus { .. } | Grid { .. } | Circle { .. } | Line { .. } | File { .. } => "Generate",
             Scatter { .. } | CopyToPoints { .. } | CopyTransform { .. } => "Copy",
+            Normal | AttribCreate { .. } | AttribRandomize { .. } => "Attribute",
             Merge | Switch { .. } | Null => "Combine",
             _ => "Modify",
         }
@@ -142,8 +159,11 @@ impl NodeKind {
             Mirror { .. } => "Mirrors across the X, Y or Z plane",
             Fuse { .. } => "Welds points that are close together",
             Reverse => "Flips polygon winding (normals)",
-            Scatter { .. } => "Random points on the surface",
-            CopyToPoints { .. } => "Copies input 1 onto the points of input 2",
+            Normal => "Computes point normals into the N attribute",
+            AttribCreate { .. } => "Sets a point attribute to a constant",
+            AttribRandomize { .. } => "Random point attribute values between min and max",
+            Scatter { .. } => "Random points on the surface (with N and pscale)",
+            CopyToPoints { .. } => "Copies input 1 onto the points of input 2, using their pscale and N",
             CopyTransform { .. } => "Makes copies with a cumulative transform",
             Merge => "Combines any number of inputs",
             Switch { .. } => "Passes through one of its inputs",
@@ -239,8 +259,11 @@ pub fn cook(kind: &NodeKind, inputs: &[Option<Arc<Geo>>]) -> Result<Geo, String>
             g.reverse();
             g
         }
+        Normal => ops::compute_normals(input(inputs, 0)?),
+        AttribCreate { name, vector, value } => ops::attrib_create(input(inputs, 0)?, name, *vector, v3(*value))?,
+        AttribRandomize { name, vector, min, max, seed } => ops::attrib_randomize(input(inputs, 0)?, name, *vector, v3(*min), v3(*max), *seed)?,
         Scatter { count, seed } => ops::scatter(input(inputs, 0)?, *count, *seed)?,
-        CopyToPoints { scale, scale_jitter, seed } => ops::copy_to_points(input(inputs, 0)?, input(inputs, 1)?, *scale, *scale_jitter, *seed)?,
+        CopyToPoints { scale, scale_jitter, seed, align } => ops::copy_to_points(input(inputs, 0)?, input(inputs, 1)?, *scale, *scale_jitter, *seed, *align)?,
         CopyTransform { copies, translate, rotate, scale } => ops::copy_transform(input(inputs, 0)?, *copies, v3(*translate), v3(*rotate), *scale)?,
         Merge => {
             let mut g = Geo::default();
@@ -259,6 +282,9 @@ pub fn cook(kind: &NodeKind, inputs: &[Option<Arc<Geo>>]) -> Result<Geo, String>
         }
         Null => input(inputs, 0).cloned().unwrap_or_default(),
     };
+    if !g.attrs_consistent() {
+        return Err("internal error: a point attribute has the wrong number of values".into());
+    }
     if g.points.len() > ops::MAX_POINTS {
         return Err(format!("{} points is over the {} point limit", g.points.len(), ops::MAX_POINTS));
     }
@@ -319,6 +345,12 @@ mod tests {
         assert_eq!(m.points.len(), a.points.len() + s.points.len());
         assert_eq!(cook(&NodeKind::Switch { index: 1 }, &ins).unwrap(), *s);
         assert!(cook(&NodeKind::Switch { index: 5 }, &ins).is_err());
+    }
+
+    #[test]
+    fn older_copy_to_points_files_load_without_align() {
+        let k: NodeKind = serde_json::from_str(r#"{"type":"CopyToPoints","scale":1.0,"scale_jitter":0.0,"seed":0}"#).unwrap();
+        assert_eq!(k, NodeKind::CopyToPoints { scale: 1.0, scale_jitter: 0.0, seed: 0, align: false });
     }
 
     #[test]

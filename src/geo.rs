@@ -5,7 +5,7 @@
 //! outside (right-hand rule gives the outward normal).
 
 use glam::{Mat3, Mat4, Vec3};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub const DEFAULT_COLOR: [f32; 3] = [0.80, 0.80, 0.82];
 
@@ -17,16 +17,115 @@ pub struct Prim {
     pub color: [f32; 3],
 }
 
+/// Values of one point attribute, one per point.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AttrData {
+    Float(Vec<f32>),
+    Vec3(Vec<Vec3>),
+}
+
+impl AttrData {
+    pub fn len(&self) -> usize {
+        match self {
+            AttrData::Float(v) => v.len(),
+            AttrData::Vec3(v) => v.len(),
+        }
+    }
+
+    pub fn is_vector(&self) -> bool {
+        matches!(self, AttrData::Vec3(_))
+    }
+
+    /// The value new points get: 1 for `pscale`, 0 otherwise.
+    pub fn default_for(name: &str) -> f32 {
+        if name == "pscale" {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    /// An attribute of the same type as `like`, filled with defaults.
+    pub fn filled(like: &AttrData, name: &str, n: usize) -> AttrData {
+        let d = Self::default_for(name);
+        match like {
+            AttrData::Float(_) => AttrData::Float(vec![d; n]),
+            AttrData::Vec3(_) => AttrData::Vec3(vec![Vec3::splat(d); n]),
+        }
+    }
+
+    fn push_default(&mut self, name: &str) {
+        let d = Self::default_for(name);
+        match self {
+            AttrData::Float(v) => v.push(d),
+            AttrData::Vec3(v) => v.push(Vec3::splat(d)),
+        }
+    }
+
+    fn extend_from(&mut self, other: Option<&AttrData>, name: &str, n: usize) {
+        match (self, other) {
+            (AttrData::Float(a), Some(AttrData::Float(b))) => a.extend_from_slice(b),
+            (AttrData::Vec3(a), Some(AttrData::Vec3(b))) => a.extend_from_slice(b),
+            (me, _) => {
+                for _ in 0..n {
+                    me.push_default(name);
+                }
+            }
+        }
+    }
+
+    /// The values at the given point indices, in that order.
+    pub fn gather(&self, idx: &[usize]) -> AttrData {
+        match self {
+            AttrData::Float(v) => AttrData::Float(idx.iter().map(|&i| v[i]).collect()),
+            AttrData::Vec3(v) => AttrData::Vec3(idx.iter().map(|&i| v[i]).collect()),
+        }
+    }
+
+    pub fn float(&self, i: usize) -> f32 {
+        match self {
+            AttrData::Float(v) => v[i],
+            AttrData::Vec3(v) => v[i].x,
+        }
+    }
+
+    pub fn vec3(&self, i: usize) -> Vec3 {
+        match self {
+            AttrData::Float(v) => Vec3::splat(v[i]),
+            AttrData::Vec3(v) => v[i],
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Geo {
     pub points: Vec<Vec3>,
     pub prims: Vec<Prim>,
+    /// Point attributes (`N`, `pscale`, user attributes), one value per point.
+    pub attrs: BTreeMap<String, AttrData>,
 }
 
 impl Geo {
     pub fn add_point(&mut self, p: Vec3) -> u32 {
         self.points.push(p);
+        for (name, a) in self.attrs.iter_mut() {
+            a.push_default(name);
+        }
         (self.points.len() - 1) as u32
+    }
+
+    /// Sets a point attribute; it must have one value per point.
+    pub fn set_attr(&mut self, name: &str, data: AttrData) -> Result<(), String> {
+        if data.len() != self.points.len() {
+            return Err(format!("attribute {name} has {} values for {} points", data.len(), self.points.len()));
+        }
+        self.attrs.insert(name.to_string(), data);
+        Ok(())
+    }
+
+    /// Every attribute has exactly one value per point.
+    pub fn attrs_consistent(&self) -> bool {
+        self.attrs.values().all(|a| a.len() == self.points.len())
     }
 
     pub fn add_poly(&mut self, verts: Vec<u32>) {
@@ -43,6 +142,16 @@ impl Geo {
 
     pub fn merge(&mut self, other: &Geo) {
         let off = self.points.len() as u32;
+        let (n0, n1) = (self.points.len(), other.points.len());
+        // attributes only the other side has start with defaults here
+        for (name, a) in &other.attrs {
+            if !self.attrs.contains_key(name) {
+                self.attrs.insert(name.clone(), AttrData::filled(a, name, n0));
+            }
+        }
+        for (name, a) in self.attrs.iter_mut() {
+            a.extend_from(other.attrs.get(name), name, n1);
+        }
         self.points.extend_from_slice(&other.points);
         self.prims.extend(other.prims.iter().map(|p| Prim {
             verts: p.verts.iter().map(|v| v + off).collect(),
@@ -56,6 +165,12 @@ impl Geo {
     pub fn transform(&mut self, m: Mat4) {
         for p in &mut self.points {
             *p = m.transform_point3(*p);
+        }
+        if let Some(AttrData::Vec3(n)) = self.attrs.get_mut("N") {
+            let nm = Mat3::from_mat4(m).inverse().transpose();
+            for v in n.iter_mut() {
+                *v = (nm * *v).normalize_or_zero();
+            }
         }
         if Mat3::from_mat4(m).determinant() < 0.0 {
             self.reverse();
@@ -164,6 +279,7 @@ impl Geo {
         let cell = |p: Vec3| ((p.x / d).floor() as i64, (p.y / d).floor() as i64, (p.z / d).floor() as i64);
         let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
         let mut new_pts: Vec<Vec3> = Vec::with_capacity(self.points.len());
+        let mut first_of: Vec<usize> = Vec::with_capacity(self.points.len());
         let mut remap = vec![0u32; self.points.len()];
         for (i, &p) in self.points.iter().enumerate() {
             let c = cell(p);
@@ -187,12 +303,17 @@ impl Geo {
                 None => {
                     let j = new_pts.len() as u32;
                     new_pts.push(p);
+                    first_of.push(i);
                     grid.entry(c).or_default().push(j);
                     j
                 }
             };
         }
         self.points = new_pts;
+        // a welded point keeps the attributes of the first point merged into it
+        for a in self.attrs.values_mut() {
+            *a = a.gather(&first_of);
+        }
         let mut prims = Vec::with_capacity(self.prims.len());
         for mut p in std::mem::take(&mut self.prims) {
             let mut v: Vec<u32> = Vec::with_capacity(p.verts.len());
@@ -297,6 +418,39 @@ mod tests {
         g.fuse(1e-3);
         assert_eq!(g.points.len(), 4);
         assert_eq!(g.prims.len(), 1);
+    }
+
+    #[test]
+    fn attributes_follow_points_through_edits() {
+        let mut a = quad();
+        a.set_attr("pscale", AttrData::Float(vec![2.0; 4])).unwrap();
+        a.set_attr("N", AttrData::Vec3(vec![Vec3::Z; 4])).unwrap();
+        assert!(a.set_attr("bad", AttrData::Float(vec![1.0])).is_err());
+        // new points get defaults (pscale 1)
+        let i = a.add_point(Vec3::ONE);
+        assert_eq!(a.attrs["pscale"].float(i as usize), 1.0);
+        a.points.pop();
+        for v in a.attrs.values_mut() {
+            *v = v.gather(&[0, 1, 2, 3]);
+        }
+        // merging with geometry that lacks the attribute fills defaults
+        let mut m = quad();
+        m.set_attr("Cd2", AttrData::Float(vec![5.0; 4])).unwrap();
+        m.merge(&a);
+        assert!(m.attrs_consistent());
+        assert_eq!(m.attrs["pscale"].float(0), 1.0);
+        assert_eq!(m.attrs["pscale"].float(4), 2.0);
+        assert_eq!(m.attrs["Cd2"].float(5), 0.0);
+        // a rotation turns normals with it
+        let mut r = a.clone();
+        r.transform(Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2));
+        assert!((r.attrs["N"].vec3(0) - Vec3::new(0.0, -1.0, 0.0)).length() < 1e-5);
+        // welding keeps one value per point
+        let mut w = a.clone();
+        w.merge(&a);
+        w.fuse(1e-4);
+        assert_eq!(w.points.len(), 4);
+        assert!(w.attrs_consistent());
     }
 
     #[test]

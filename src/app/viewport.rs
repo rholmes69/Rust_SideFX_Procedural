@@ -133,6 +133,8 @@ impl App {
             painter.text(rect.center(), Align2::CENTER_CENTER, format!("Error: {e}"), FontId::proportional(15.0), Color32::from_rgb(240, 110, 100));
         }
 
+        self.sheet_highlight(&painter, &view);
+
         // axis gizmo
         let c = pos2(rect.left() + 46.0, rect.bottom() - 46.0);
         for (axis, col, label) in [
