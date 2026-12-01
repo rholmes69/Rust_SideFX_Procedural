@@ -6,6 +6,7 @@ mod network;
 mod params;
 mod viewport;
 
+use crate::autosave;
 use crate::camera::Camera;
 use crate::document;
 use crate::examples;
@@ -51,6 +52,10 @@ pub struct App {
     title: String,
 
     copilot: copilot_ui::CopilotState,
+
+    autosave: Option<autosave::Session>,
+    /// Autosaves left by sessions that crashed, offered at startup.
+    recovery: Vec<autosave::Recovery>,
 }
 
 impl App {
@@ -84,7 +89,12 @@ impl App {
             last_cook_ms: 0.0,
             title: String::new(),
             copilot: copilot_ui::CopilotState::new(&cc.egui_ctx),
+            autosave: None,
+            recovery: Vec::new(),
         };
+        let dir = autosave::default_dir();
+        app.recovery = autosave::find_recoverable(&dir, std::process::id());
+        app.autosave = autosave::Session::start(dir).ok();
         if let Some(m) = copilot_model {
             app.copilot.settings.model = m;
         }
@@ -115,6 +125,9 @@ impl App {
     }
 
     fn replace_graph(&mut self, g: Graph, path: Option<PathBuf>) {
+        if self.is_dirty() {
+            self.autosave_now();
+        }
         self.graph = g;
         self.cooker.clear();
         self.path = path;
@@ -141,6 +154,7 @@ impl App {
         match document::load(&p) {
             Ok(g) => {
                 self.status = format!("Opened {}", p.display());
+                self.remember_recent(&p);
                 self.replace_graph(g, Some(p));
             }
             Err(e) => self.status = e,
@@ -165,10 +179,15 @@ impl App {
                 .save_file(),
         };
         let Some(p) = path else { return };
+        if let Err(e) = autosave::rotate_backups(&p, autosave::BACKUPS) {
+            self.status = format!("Could not make a backup of {}: {e}", p.display());
+            return;
+        }
         match document::save(&p, &self.graph) {
             Ok(()) => {
                 self.saved_snapshot = document::to_json(&self.graph);
                 self.status = format!("Saved {}", p.display());
+                self.remember_recent(&p);
                 self.path = Some(p);
             }
             Err(e) => self.status = e,
@@ -199,6 +218,82 @@ impl App {
         self.selected = Some(id);
         self.frame_pending = true;
         self.status = format!("Added a File node for {}", p.display());
+    }
+
+    fn remember_recent(&mut self, p: &std::path::Path) {
+        autosave::push_recent(&mut self.copilot.settings.recent_files, &p.display().to_string());
+        let _ = self.copilot.settings.save();
+    }
+
+    fn autosave_now(&mut self) {
+        let json = document::to_json(&self.graph);
+        if let Some(s) = &mut self.autosave {
+            match s.save(&json, self.path.as_deref()) {
+                Ok(true) => self.status = "Autosaved".into(),
+                Ok(false) => {}
+                Err(e) => self.status = e,
+            }
+        }
+    }
+
+    /// Opens `.procforge` files dropped on the window.
+    fn network_drops(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if let Some(p) = dropped.into_iter().find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(document::EXTENSION))) {
+            if self.confirm_discard() {
+                self.open_path(p);
+            }
+        }
+    }
+
+    fn recovery_ui(&mut self, ctx: &egui::Context) {
+        if self.recovery.is_empty() {
+            return;
+        }
+        let mut action: Option<(usize, bool)> = None;
+        let mut ignore = false;
+        egui::Window::new("Recover unsaved work")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label("ProcForge did not close normally last time. These autosaves can be recovered:");
+                ui.add_space(6.0);
+                egui::Grid::new("recovery").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for (i, r) in self.recovery.iter().enumerate() {
+                        ui.label(format!("{}   {} nodes   saved {}", r.title(), r.nodes, r.age_text()));
+                        if ui.button("Recover").clicked() {
+                            action = Some((i, true));
+                        }
+                        if ui.button("Discard").clicked() {
+                            action = Some((i, false));
+                        }
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(6.0);
+                if ui.button("Decide later").on_hover_text("Keep the autosaves and ask again next time").clicked() {
+                    ignore = true;
+                }
+            });
+        if let Some((i, recover)) = action {
+            let r = self.recovery.remove(i);
+            if recover {
+                match document::load(&r.network) {
+                    Ok(g) => {
+                        self.replace_graph(g, r.original.clone());
+                        // recovered work is unsaved until the user saves it
+                        self.saved_snapshot.clear();
+                        self.status = format!("Recovered {} ({} nodes). Save it to keep it.", r.title(), r.nodes);
+                    }
+                    Err(e) => self.status = e,
+                }
+            }
+            r.discard();
+        }
+        if ignore {
+            self.recovery.clear();
+        }
     }
 
     /// An empty spot to the right of the existing nodes.
@@ -318,6 +413,25 @@ impl App {
                         ui.close_menu();
                         self.open_dialog();
                     }
+                    let recent = self.copilot.settings.recent_files.clone();
+                    ui.add_enabled_ui(!recent.is_empty(), |ui| {
+                        ui.menu_button("Open Recent", |ui| {
+                            for r in &recent {
+                                if ui.button(r).clicked() {
+                                    ui.close_menu();
+                                    if self.confirm_discard() {
+                                        self.open_path(PathBuf::from(r));
+                                    }
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("Clear list").clicked() {
+                                ui.close_menu();
+                                self.copilot.settings.recent_files.clear();
+                                let _ = self.copilot.settings.save();
+                            }
+                        });
+                    });
                     if ui.button("Save           Ctrl+S").clicked() {
                         ui.close_menu();
                         self.save(false);
@@ -466,6 +580,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.shortcuts(ctx);
+        self.network_drops(ctx);
         self.poll_copilot();
         self.copilot_drops(ctx);
         self.run_pending_copilot();
@@ -492,8 +607,21 @@ impl eframe::App for App {
         self.copilot_panel(ctx);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| self.viewport_ui(ui, &display));
         self.tab_menu_ui(ctx);
+        self.recovery_ui(ctx);
 
         self.track_changes(ctx);
+        if self.is_dirty() && self.autosave.as_ref().is_some_and(|s| s.due()) {
+            self.autosave_now();
+        }
+        // wake up periodically so autosave runs even when idle
+        ctx.request_repaint_after(std::time::Duration::from_secs(30));
         self.update_title(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // a clean exit: nothing to recover next time
+        if let Some(s) = self.autosave.take() {
+            s.finish();
+        }
     }
 }

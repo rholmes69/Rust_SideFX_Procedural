@@ -18,6 +18,8 @@ pub struct Settings {
     /// Cloud models the user added from the catalogue.
     pub remote_models: Vec<String>,
     pub copilot_open: bool,
+    /// Most recent first.
+    pub recent_files: Vec<String>,
 }
 
 impl Default for Settings {
@@ -29,6 +31,7 @@ impl Default for Settings {
             openrouter_key: String::new(),
             remote_models: vec!["openrouter:anthropic/claude-haiku-4.5".into()],
             copilot_open: true,
+            recent_files: Vec::new(),
         }
     }
 }
