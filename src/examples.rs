@@ -10,6 +10,8 @@ pub const EXAMPLES: &[Example] = &[
     ("Spiral staircase", spiral_staircase),
     ("Twisted tower", twisted_tower),
     ("Smooth creature blob", creature_blob),
+    ("Drilled plate (boolean, bevel)", drilled_plate),
+    ("Vase (curve, revolve)", vase),
 ];
 
 fn add(g: &mut Graph, kind: NodeKind, x: f32, y: f32) -> NodeId {
@@ -99,6 +101,44 @@ pub fn creature_blob() -> Graph {
     g
 }
 
+pub fn drilled_plate() -> Graph {
+    use NodeKind::*;
+    let mut g = Graph::default();
+    let plate = add(&mut g, Box { size: [3.0, 0.4, 2.0], center: [0.0, 0.2, 0.0], divisions: 1 }, 0.0, 0.0);
+    let bevel = add(&mut g, PolyBevel { distance: 0.08, segments: 3 }, 0.0, 70.0);
+    let drill = add(&mut g, Tube { radius_bottom: 0.25, radius_top: 0.25, height: 1.0, center: [-0.9, 0.2, 0.0], cols: 32, rows: 1, caps: true }, 220.0, 0.0);
+    let row = add(&mut g, CopyTransform { copies: 3, translate: [0.9, 0.0, 0.0], rotate: [0.0; 3], scale: 1.0 }, 220.0, 70.0);
+    let cut = add(&mut g, Boolean { operation: 1 }, 100.0, 140.0);
+    let col = add(&mut g, Color { color: [0.62, 0.66, 0.72], random: false, seed: 0 }, 100.0, 210.0);
+    let out = add(&mut g, Null, 100.0, 280.0);
+    wire(&mut g, plate, bevel, 0);
+    wire(&mut g, drill, row, 0);
+    wire(&mut g, bevel, cut, 0);
+    wire(&mut g, row, cut, 1);
+    wire(&mut g, cut, col, 0);
+    wire(&mut g, col, out, 0);
+    g.rename(out, "OUT");
+    g.display = Some(out);
+    g
+}
+
+pub fn vase() -> Graph {
+    use NodeKind::*;
+    let mut g = Graph::default();
+    let profile = add(
+        &mut g,
+        Curve { points: vec![[0.0, 0.0, 0.0], [0.45, 0.02, 0.0], [0.7, 0.5, 0.0], [0.4, 1.3, 0.0], [0.32, 1.75, 0.0], [0.45, 2.0, 0.0], [0.0, 2.0, 0.0]], closed: false, smooth: 10 },
+        0.0,
+        0.0,
+    );
+    let rev = add(&mut g, Revolve { axis: 1, angle: 360.0, divisions: 48, caps: true }, 0.0, 70.0);
+    let col = add(&mut g, Color { color: [0.35, 0.55, 0.8], random: false, seed: 0 }, 0.0, 140.0);
+    wire(&mut g, profile, rev, 0);
+    wire(&mut g, rev, col, 0);
+    g.display = Some(col);
+    g
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +152,19 @@ mod tests {
             let geo = c.cook(&g, g.display.unwrap()).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(!geo.prims.is_empty(), "{name}");
         }
+    }
+
+    #[test]
+    fn new_shape_examples_are_watertight_solids() {
+        for g in [drilled_plate(), vase()] {
+            let geo = Cooker::default().cook(&g, g.display.unwrap()).unwrap();
+            assert!(geo.is_closed_manifold());
+            assert!(geo.volume() > 0.0);
+        }
+        // three holes of radius 0.25 through a 0.4 plate (minus a little bevel)
+        let g = drilled_plate();
+        let v = Cooker::default().cook(&g, g.display.unwrap()).unwrap().volume();
+        assert!(v < 3.0 * 0.4 * 2.0 - 3.0 * 0.19 * 0.4 && v > 2.0, "{v}");
     }
 
     #[test]
