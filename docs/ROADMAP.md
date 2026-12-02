@@ -128,7 +128,11 @@ and the `piece` attribute from Voronoi Fracture.
 - **Animation**: **File > Export OBJ sequence...** writes `<name>.<frame>.obj` for every frame of the
   frame range plus one shared `<name>.mtl`. Also `--export-obj-seq <dir>` on the command line and the
   `export_obj_sequence` MCP tool.
-- Later: Alembic (`.abc`) for one-file animation with changing topology.
+- **glTF**: **File > Export glTF (.glb)...**, `--export-glb <file> [--frame n]` and the `export_glb`
+  MCP tool write one frame as a single `.glb` (pieces as objects at their centres, materials per
+  colour, flat normals) for Rust Blender, Blender, Unreal and Godot (`src/gltf.rs`).
+- Later: animated glTF (rigid piece transforms per frame) and Alembic (`.abc`) for one-file
+  animation with changing topology.
 
 ---
 

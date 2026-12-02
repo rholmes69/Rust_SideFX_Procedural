@@ -260,6 +260,30 @@ impl App {
         };
     }
 
+    /// The display node on the current frame as glTF binary.
+    fn export_glb(&mut self) {
+        let Some(Ok(geo)) = self.cook_display() else {
+            self.status = "Nothing to export: the display node has no geometry.".into();
+            return;
+        };
+        let (bytes, s) = match crate::gltf::export_glb(&geo) {
+            Ok(r) => r,
+            Err(e) => {
+                self.status = format!("Export failed: {e}");
+                return;
+            }
+        };
+        let name = self.path.as_ref().and_then(|p| p.file_stem()).and_then(|s| s.to_str()).unwrap_or("procforge").to_string();
+        let Some(p) = rfd::FileDialog::new().add_filter("glTF binary", &["glb"]).set_file_name(format!("{name}.glb")).save_file() else {
+            return;
+        };
+        let lines = if s.skipped_lines > 0 { format!(" ({} open curves skipped)", s.skipped_lines) } else { String::new() };
+        self.status = match io::write_atomic(&p, &bytes) {
+            Ok(()) => format!("Exported {} objects, {} materials, {} triangles to {}{lines}", s.nodes, s.materials, s.triangles, p.display()),
+            Err(e) => format!("Export failed: {e}"),
+        };
+    }
+
     /// One OBJ per frame of the frame range for the display node, plus one shared .mtl.
     fn export_sequence(&mut self) {
         let Some(id) = self.graph.display else {
@@ -520,6 +544,10 @@ impl App {
                     if ui.button("Export OBJ sequence...").on_hover_text("One OBJ per frame of the frame range, with colours and one object per Voronoi piece").clicked() {
                         ui.close_menu();
                         self.export_sequence();
+                    }
+                    if ui.button("Export glTF (.glb)...").on_hover_text("The current frame for Blender, Rust Blender, Unreal, Godot: colours as materials, one object per Voronoi piece").clicked() {
+                        ui.close_menu();
+                        self.export_glb();
                     }
                     if ui.button("Export STL...").clicked() {
                         ui.close_menu();

@@ -64,6 +64,12 @@ pub fn tools(screenshot: bool) -> Vec<Value> {
             json!({"dir": {"type": "string"}, "name": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}, "base": {"type": "string"}}),
             &["dir"],
         ),
+        tool(
+            "export_glb",
+            "Write a node's geometry (default: displayed) on the current frame as glTF binary (.glb) to `path`: colours as materials, one object per Voronoi piece. Opens in Blender, Rust Blender, Unreal, Godot.",
+            json!({"name": {"type": "string"}, "path": {"type": "string"}}),
+            &["path"],
+        ),
         tool("list_node_types", "Every node type with its default parameters and inputs.", json!({}), &[]),
         tool("save", "Save the network (to `path`, or the current file).", json!({"path": {"type": "string"}}), &[]),
     ];
@@ -266,6 +272,15 @@ fn call_tool(host: &mut dyn Host, name: &str, a: &Value) -> Value {
                     None => text(crate::io::export_obj(&geo)),
                 }
             }
+            "export_glb" => {
+                let g = host.graph().clone();
+                let id = find(&g, s("name").as_deref())?;
+                let p = s("path").ok_or("path is required")?;
+                let geo = host.cooker().cook(&g, id)?;
+                let (bytes, st) = crate::gltf::export_glb(&geo)?;
+                crate::io::write_atomic(std::path::Path::new(&p), &bytes).map_err(|e| format!("could not write {p}: {e}"))?;
+                text(format!("wrote {p}: {} objects, {} materials, {} triangles", st.nodes, st.materials, st.triangles))
+            }
             "export_obj_sequence" => {
                 let g = host.graph().clone();
                 let id = find(&g, s("name").as_deref())?;
@@ -414,7 +429,7 @@ mod tests {
         assert!(handle(&mut h, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none(), "notifications get no reply");
         let list = handle(&mut h, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 13, "no screenshot headless");
+        assert_eq!(tools.len(), 14, "no screenshot headless");
         assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object" && t["description"].as_str().is_some_and(|d| !d.is_empty())));
         let bad = handle(&mut h, &json!({"jsonrpc": "2.0", "id": 3, "method": "resources/list"})).unwrap();
         assert_eq!(bad["error"]["code"], -32601);
@@ -447,6 +462,10 @@ mod tests {
         let r = call(&mut h, "export_obj_sequence", json!({"dir": dir.display().to_string(), "start": 1, "end": 2, "base": "shot"}));
         assert!(txt(&r).contains("wrote 2 frames"), "{r}");
         assert!(dir.join("shot.0001.obj").exists() && dir.join("shot.0002.obj").exists() && dir.join("shot.mtl").exists());
+        let glb = dir.join("shot.glb");
+        let r = call(&mut h, "export_glb", json!({"path": glb.display().to_string()}));
+        assert!(txt(&r).contains("1 objects"), "{r}");
+        assert_eq!(&std::fs::read(&glb).unwrap()[0..4], b"glTF");
         let _ = std::fs::remove_dir_all(&dir);
         let r = call(&mut h, "apply_commands", json!({"commands": [{"action": "add_node", "type": "Sphere", "name": "s"}, {"action": "connect", "from": "s", "target": "tw"}]}));
         assert!(r.get("isError").is_none(), "{r}");

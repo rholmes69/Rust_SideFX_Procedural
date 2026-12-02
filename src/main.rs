@@ -10,6 +10,7 @@ mod document;
 mod examples;
 mod expr;
 mod geo;
+mod gltf;
 mod graph;
 mod io;
 mod llm;
@@ -43,7 +44,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     // procforge [network.procforge] [--copilot "<prompt>"] [--copilot-model <model>] [--flipbook <dir>]
-    //           [--export-obj-seq <dir>]
+    //           [--export-obj-seq <dir>] [--export-glb <file.glb> [--frame <n>]]
     let mut path = None;
     let mut flipbook = None;
     let mut copilot_prompt = None;
@@ -58,19 +59,21 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
-    // --export-obj-seq <dir>: write one OBJ per frame without opening a window
-    if let Some(i) = argv.iter().position(|a| a == "--export-obj-seq") {
-        let code = match export_obj_seq(&argv, i) {
-            Ok(msg) => {
-                println!("{msg}");
-                0
-            }
-            Err(e) => {
-                eprintln!("procforge --export-obj-seq: {e}");
-                1
-            }
-        };
-        std::process::exit(code);
+    // --export-obj-seq <dir> / --export-glb <file>: export without opening a window
+    for (flag, run) in [("--export-obj-seq", export_obj_seq as fn(&[String], usize) -> Result<String, String>), ("--export-glb", export_glb)] {
+        if let Some(i) = argv.iter().position(|a| a == flag) {
+            let code = match run(&argv, i) {
+                Ok(msg) => {
+                    println!("{msg}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("procforge {flag}: {e}");
+                    1
+                }
+            };
+            std::process::exit(code);
+        }
     }
     let mut args = argv.into_iter();
     while let Some(a) = args.next() {
@@ -101,4 +104,25 @@ fn export_obj_seq(argv: &[String], i: usize) -> Result<String, String> {
     let n = io::export_obj_sequence(&graph, &mut cooker, id, range, std::path::Path::new(dir), &base, |f| eprint!("\rframe {f}"))?;
     eprintln!();
     Ok(format!("wrote {n} frames to {dir}"))
+}
+
+/// `procforge network.procforge --export-glb <file.glb> [--frame <n>]`: the display node on
+/// one frame (default: the first frame of the range) as glTF binary.
+fn export_glb(argv: &[String], i: usize) -> Result<String, String> {
+    let out = argv.get(i + 1).filter(|a| !a.starts_with("--")).ok_or("give a .glb path after --export-glb")?;
+    let fi = argv.iter().position(|a| a == "--frame");
+    let frame = match fi {
+        Some(k) => Some(argv.get(k + 1).and_then(|f| f.parse::<f32>().ok()).ok_or("give a number after --frame")?),
+        None => None,
+    };
+    let skip = |k: usize| k == i || k == i + 1 || fi.is_some_and(|f| k == f || k == f + 1);
+    let file = argv.iter().enumerate().find(|(k, a)| !skip(*k) && !a.starts_with("--")).map(|(_, a)| std::path::PathBuf::from(a)).ok_or("give a .procforge file to export")?;
+    let graph = document::load(&file)?;
+    let id = graph.display.ok_or("the network has no display node")?;
+    let mut cooker = graph::Cooker::default();
+    cooker.frame = frame.unwrap_or(graph.frame_range().0);
+    let geo = cooker.cook(&graph, id)?;
+    let (bytes, s) = gltf::export_glb(&geo)?;
+    io::write_atomic(std::path::Path::new(out), &bytes).map_err(|e| format!("could not write {out}: {e}"))?;
+    Ok(format!("wrote {out}: frame {}, {} objects, {} materials, {} triangles", cooker.frame, s.nodes, s.materials, s.triangles))
 }
