@@ -476,6 +476,9 @@ pub fn eval(e: &Expr, ctx: &dyn Ctx) -> Result<f32, String> {
                     let p = glam::Vec3::new(v[0], *v.get(1).unwrap_or(&0.0), *v.get(2).unwrap_or(&0.0));
                     crate::ops::value_noise(p, 0)
                 }
+                "vector" | "set" | "normalize" | "length" | "dot" | "cross" | "distance" => {
+                    return Err(format!("unknown function {name}(): expressions work on one number, not vectors; use $TX $TY $TZ and one PointExpression per component (P.x, P.y, P.z)"))
+                }
                 other => return Err(format!("unknown function {other}()")),
             }
         }
