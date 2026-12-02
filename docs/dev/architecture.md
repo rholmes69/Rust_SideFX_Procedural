@@ -19,7 +19,8 @@ There's no async runtime: background work runs on plain threads that talk to the
 | [`src/nodes.rs`](../../src/nodes.rs) | `NodeKind` (serde-tagged by `"type"`): parameters, inputs, category, description and `cook_at` |
 | [`src/graph.rs`](../../src/graph.rs) | `Graph` (nodes, display flag, notes, boxes, frame range), `Cooker` (cache), expressions/keys on parameters, collapse, copy/paste, layout |
 | [`src/expr.rs`](../../src/expr.rs) | The expression language: parser and evaluator, `ch()`, `$F`/`$T`, per-point variables |
-| [`src/document.rs`](../../src/document.rs), [`src/io.rs`](../../src/io.rs) | `.procforge` files; OBJ/STL import and export; `write_atomic` |
+| [`src/document.rs`](../../src/document.rs), [`src/io.rs`](../../src/io.rs) | `.procforge` files; OBJ/STL import and export (OBJ with `.mtl` materials, piece objects and frame sequences); `write_atomic` |
+| [`src/gltf.rs`](../../src/gltf.rs) | glTF binary (`.glb`) export: one node per Voronoi piece, a material per colour, flat normals |
 | [`src/autosave.rs`](../../src/autosave.rs) | Autosave, crash recovery via lock files, numbered backups, recent files |
 | [`src/assets.rs`](../../src/assets.rs) | `.pfasset` library: save, list, load, refresh instances |
 | [`src/settings.rs`](../../src/settings.rs) | `%APPDATA%\ProcForge\settings.json` (overridable with `PF_SETTINGS`) |
