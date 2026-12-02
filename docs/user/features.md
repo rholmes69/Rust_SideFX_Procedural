@@ -41,12 +41,12 @@ from a node's bottom port to another node's input.
 
 ## Nodes
 
-There are 34 node types, in five categories:
+There are 35 node types, in five categories:
 
 | Category | Nodes |
 |---|---|
 | Generate | Box, Sphere, Tube (cylinder or cone), Torus, Grid, Circle, Line, Curve, File (OBJ/STL) |
-| Modify | Transform, Mountain (fractal noise), Twist, Subdivide (Catmull-Clark), PolyExtrude, PolyBevel, Sweep, Revolve, Color, Mirror, Fuse, Reverse |
+| Modify | Transform, Mountain (fractal noise), Twist, Subdivide (Catmull-Clark), PolyExtrude, PolyBevel, VoronoiFracture, Sweep, Revolve, Color, Mirror, Fuse, Reverse |
 | Attribute | Normal, Attribute Create, Attribute Randomize, Point Expression |
 | Copy | Scatter, Copy to Points, Copy and Transform |
 | Combine | Boolean, Merge, Switch, Null, Subnet, SubnetInput |
@@ -57,6 +57,13 @@ Notes on some of them:
   ends, and **smooth** rounds the curve.
 - **File:** loads an OBJ or STL. Use **...** to browse and **Reload** after the file changes on disk.
 - **PolyBevel:** chamfers edges, or rounds them with more **segments**.
+- **VoronoiFracture:** breaks a closed solid into pieces, like cracked asphalt or shattered glass.
+  - With one input it makes **Pieces** random cracks, set by **Seed**.
+  - Wire points into input 2 (for example from a Scatter) to get one piece per point, so cracks
+    are denser where the points are.
+  - New inside faces get the **Inside colour**.
+  - Every point gets `piece` (the piece number) and `center` (the piece's centre). In a Point
+    Expression, `@center.x` moves a whole piece together; see the [ground impact sample](../../samples/ground-impact.procforge).
 - **Sweep:** runs a tube along a curve, with twist, end scale and caps.
 - **Revolve:** spins a profile curve around an axis to make a vase or bottle shape.
 - **Boolean:** union, subtract or intersect two closed meshes. Results are watertight.

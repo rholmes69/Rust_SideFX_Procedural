@@ -331,6 +331,11 @@ fn kind_ui(ui: &mut Ui, kind: &mut NodeKind, p: &mut P) {
             f32_row(ui, p, "distance", "Distance", distance, 0.002, 0.0..=100.0);
             u32_row(ui, p, "segments", "Segments", segments, 1..=12);
         }
+        VoronoiFracture { count, seed, inner_color } => {
+            u32_row(ui, p, "count", "Pieces (no points input)", count, 1..=2000);
+            u32_row(ui, p, "seed", "Seed", seed, 0..=100000);
+            color_row(ui, "Inside colour", inner_color);
+        }
         Sweep { radius, divisions, twist, end_scale, caps } => {
             f32_row(ui, p, "radius", "Radius (no profile)", radius, 0.005, 0.0..=100.0);
             u32_row(ui, p, "divisions", "Divisions (no profile)", divisions, 3..=256);

@@ -235,6 +235,10 @@ HOW TO BUILD WELL:
   Subdivide smooths (2 iterations is plenty).
 - Boolean: input 1 = A, input 2 = B; operation 0 union, 1 subtract (holes: A minus B), 2 intersect.
   Both inputs must be closed solids. PolyBevel rounds the edges of a closed solid (segments 1 = chamfer).
+- VoronoiFracture breaks a closed solid into count pieces (or one piece per point of input 2, e.g. a
+  Scatter, for denser cracks where the points are). Each point gets piece and center (the piece's
+  centre), so PointExpression can move whole pieces together, e.g. target P.y with
+  $TY + 2 * exp(-(@center.x * @center.x + @center.z * @center.z)) lifts the pieces near the origin.
 - Curve makes a smooth path through points; Sweep moves a profile (input 2, or a circle of radius)
   along a path (input 1) for pipes, rails, handles; Revolve spins a profile curve in the XY plane
   (x = distance from the axis) around Y for vases, bottles, wheels.
