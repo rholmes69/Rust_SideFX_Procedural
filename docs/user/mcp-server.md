@@ -38,7 +38,8 @@ viewport.
 | `delete_node` | Delete a node |
 | `apply_commands` | Apply a list of Copilot commands as one step |
 | `cook` | Cook a node and report points, polygons, bounds, volume or the error |
-| `export_obj` | A node's geometry as OBJ text, or written to `path` |
+| `export_obj` | A node's geometry as OBJ text, or written to `path` with a `.mtl` of its colours |
+| `export_obj_sequence` | One OBJ per frame (`<base>.0001.obj`...) plus a shared `.mtl`, written into `dir` |
 | `list_node_types` | Every node type with its default parameters and inputs |
 | `save` | Save the network (to `path`, or the current file) |
 | `screenshot` | A PNG of the viewport as you see it (in-app server only) |

@@ -71,6 +71,7 @@ it for the fake server.
 | `procforge.exe file.procforge` | Open a network |
 | `procforge.exe --copilot "<prompt>" --copilot-model <model>` | Send a Copilot request at startup |
 | `procforge.exe file.procforge --flipbook <dir>` | Render the frame range to PNGs (and MP4 with ffmpeg) |
+| `procforge.exe file.procforge --export-obj-seq <dir>` | Write one OBJ per frame of the frame range plus a shared `.mtl`, without a window |
 | `procforge.exe --mcp-stdio [file]` | Headless MCP server over stdio |
 | `$env:PF_SETTINGS = '<path>'` | Use a separate settings file (for example a test MCP token) |
 

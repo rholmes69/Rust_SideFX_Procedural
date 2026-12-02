@@ -57,7 +57,13 @@ pub fn tools(screenshot: bool) -> Vec<Value> {
             &["commands"],
         ),
         tool("cook", "Cook a node (default: the displayed one) and report points, polygons, bounds, volume or the error.", json!({"name": {"type": "string"}}), &[]),
-        tool("export_obj", "The cooked geometry of a node (default: displayed) as Wavefront OBJ text; with `path`, writes the file instead.", json!({"name": {"type": "string"}, "path": {"type": "string"}}), &[]),
+        tool("export_obj", "The cooked geometry of a node (default: displayed) as Wavefront OBJ text; with `path`, writes the .obj plus a .mtl with its colours (one object per Voronoi piece).", json!({"name": {"type": "string"}, "path": {"type": "string"}}), &[]),
+        tool(
+            "export_obj_sequence",
+            "Write one OBJ per frame (<base>.<frame>.obj, 4-digit frame) plus one shared <base>.mtl into folder `dir`, for a node (default: displayed). start/end default to the frame range; base defaults to \"procforge\".",
+            json!({"dir": {"type": "string"}, "name": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}, "base": {"type": "string"}}),
+            &["dir"],
+        ),
         tool("list_node_types", "Every node type with its default parameters and inputs.", json!({}), &[]),
         tool("save", "Save the network (to `path`, or the current file).", json!({"path": {"type": "string"}}), &[]),
     ];
@@ -252,14 +258,24 @@ fn call_tool(host: &mut dyn Host, name: &str, a: &Value) -> Value {
                 let g = host.graph().clone();
                 let id = find(&g, s("name").as_deref())?;
                 let geo = host.cooker().cook(&g, id)?;
-                let obj = crate::io::export_obj(&geo);
                 match s("path") {
                     Some(p) => {
-                        crate::io::write_atomic(std::path::Path::new(&p), obj.as_bytes()).map_err(|e| format!("could not write {p}: {e}"))?;
-                        text(format!("wrote {} polygons to {p}", geo.polygon_count()))
+                        crate::io::write_obj(std::path::Path::new(&p), &geo)?;
+                        text(format!("wrote {} polygons to {p} (colours in the .mtl next to it)", geo.polygon_count()))
                     }
-                    None => text(obj),
+                    None => text(crate::io::export_obj(&geo)),
                 }
+            }
+            "export_obj_sequence" => {
+                let g = host.graph().clone();
+                let id = find(&g, s("name").as_deref())?;
+                let dir = s("dir").ok_or("dir is required")?;
+                let (fa, fb) = g.frame_range();
+                let num = |k: &str, d: f32| a.get(k).and_then(|v| v.as_f64()).map(|v| v as i32).unwrap_or(d.round() as i32);
+                let range = (num("start", fa), num("end", fb));
+                let base = s("base").unwrap_or_else(|| "procforge".into());
+                let n = crate::io::export_obj_sequence(&g, host.cooker(), id, range, std::path::Path::new(&dir), &base, |_| {})?;
+                text(format!("wrote {n} frames ({base}.{:04}.obj to {base}.{:04}.obj) and {base}.mtl to {dir}", range.0, range.1))
             }
             "list_node_types" => text(copilot::node_reference()),
             "save" => text(host.save(s("path").as_deref())?),
@@ -398,7 +414,7 @@ mod tests {
         assert!(handle(&mut h, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none(), "notifications get no reply");
         let list = handle(&mut h, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 12, "no screenshot headless");
+        assert_eq!(tools.len(), 13, "no screenshot headless");
         assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object" && t["description"].as_str().is_some_and(|d| !d.is_empty())));
         let bad = handle(&mut h, &json!({"jsonrpc": "2.0", "id": 3, "method": "resources/list"})).unwrap();
         assert_eq!(bad["error"]["code"], -32601);
@@ -427,6 +443,11 @@ mod tests {
         let node: Value = serde_json::from_str(&txt(&call(&mut h, "get_node", json!({"name": "base"})))).unwrap();
         assert_eq!(node["expressions"]["size.y"], "3");
         assert!(txt(&call(&mut h, "export_obj", json!({}))).contains("\nf "));
+        let dir = std::env::temp_dir().join(format!("procforge_mcp_seq_{}", std::process::id()));
+        let r = call(&mut h, "export_obj_sequence", json!({"dir": dir.display().to_string(), "start": 1, "end": 2, "base": "shot"}));
+        assert!(txt(&r).contains("wrote 2 frames"), "{r}");
+        assert!(dir.join("shot.0001.obj").exists() && dir.join("shot.0002.obj").exists() && dir.join("shot.mtl").exists());
+        let _ = std::fs::remove_dir_all(&dir);
         let r = call(&mut h, "apply_commands", json!({"commands": [{"action": "add_node", "type": "Sphere", "name": "s"}, {"action": "connect", "from": "s", "target": "tw"}]}));
         assert!(r.get("isError").is_none(), "{r}");
         assert!(txt(&call(&mut h, "list_node_types", json!({}))).contains("- Boolean ("));

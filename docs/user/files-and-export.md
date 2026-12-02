@@ -34,11 +34,31 @@ Older versions move to `.bak2` and so on, up to `.bak5`. To go back, rename a ba
 | Menu | Format |
 |---|---|
 | **File > Import OBJ / STL...** | Adds a **File** node that loads the mesh (polygons kept for OBJ; STL binary or ASCII) |
-| **File > Export OBJ...** | The displayed geometry as Wavefront OBJ, polygons kept |
-| **File > Export STL...** | The displayed geometry as binary STL triangles |
+| **File > Export OBJ...** | The displayed geometry on the current frame as Wavefront OBJ, polygons kept, plus a `.mtl` with its colours |
+| **File > Export OBJ sequence...** | One OBJ per frame of the frame range, plus one shared `.mtl` |
+| **File > Export STL...** | The displayed geometry as binary STL triangles (no colours) |
 
 Watertight meshes (closed primitives, Boolean results) export as closed solids suitable for 3D
 printing.
+
+### Taking effects into other 3D programs
+
+- **Colours**: each polygon colour becomes a material (`pf_rrggbb`) in the `.mtl` file next to the
+  `.obj`. Keep the two files together.
+- **Pieces**: geometry from **Voronoi Fracture** has a `piece` attribute; each piece exports as its
+  own object (`piece_0`, `piece_1`...), so it imports as a separate mesh, ready for a rigid-body
+  simulation. Everything else merged into the scene (ground, debris) exports as one object named
+  `procforge`.
+- **Animation**: **Export OBJ sequence...** asks for a folder and writes `name.0001.obj`,
+  `name.0002.obj`... for every frame of the timeline's frame range (`name` is the network's file
+  name), all sharing `name.mtl`. The window waits until every frame is written. From the command line:
+
+  ```powershell
+  procforge.exe my-shot.procforge --export-obj-seq C:\path\to\objs
+  ```
+
+  Blender (with an OBJ sequence add-on), Houdini (File node with `$F4` in the name) and most other
+  3D programs can load a numbered OBJ sequence as an animation.
 
 ## Flipbook
 

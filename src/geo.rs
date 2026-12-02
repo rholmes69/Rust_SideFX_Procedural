@@ -36,12 +36,13 @@ impl AttrData {
         matches!(self, AttrData::Vec3(_))
     }
 
-    /// The value new points get: 1 for `pscale`, 0 otherwise.
+    /// The value new points get: 1 for `pscale`, -1 for `piece` (not part of any Voronoi
+    /// piece, so merged scenery doesn't join piece 0), 0 otherwise.
     pub fn default_for(name: &str) -> f32 {
-        if name == "pscale" {
-            1.0
-        } else {
-            0.0
+        match name {
+            "pscale" => 1.0,
+            "piece" => -1.0,
+            _ => 0.0,
         }
     }
 
