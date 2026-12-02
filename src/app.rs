@@ -252,10 +252,29 @@ impl App {
         let Some(p) = rfd::FileDialog::new().add_filter(name, &[ext]).set_file_name(format!("procforge.{ext}")).save_file() else {
             return;
         };
-        let data = if stl { io::export_stl(&geo) } else { io::export_obj(&geo).into_bytes() };
-        self.status = match io::write_atomic(&p, &data) {
-            Ok(()) => format!("Exported {} polygons to {}", geo.polygon_count(), p.display()),
+        let done = if stl { io::write_atomic(&p, &io::export_stl(&geo)).map_err(|e| e.to_string()) } else { io::write_obj(&p, &geo) };
+        self.status = match done {
+            Ok(()) if stl => format!("Exported {} polygons to {}", geo.polygon_count(), p.display()),
+            Ok(()) => format!("Exported {} polygons to {} (colours in {})", geo.polygon_count(), p.display(), p.with_extension("mtl").display()),
             Err(e) => format!("Export failed: {e}"),
+        };
+    }
+
+    /// One OBJ per frame of the frame range for the display node, plus one shared .mtl.
+    fn export_sequence(&mut self) {
+        let Some(id) = self.graph.display else {
+            self.status = "Nothing to export: no node has the display flag.".into();
+            return;
+        };
+        let Some(dir) = rfd::FileDialog::new().set_title("Folder for the OBJ sequence").pick_folder() else {
+            return;
+        };
+        let base = self.path.as_ref().and_then(|p| p.file_stem()).and_then(|s| s.to_str()).unwrap_or("procforge").to_string();
+        let (a, b) = self.graph.frame_range();
+        let range = (a.round() as i32, b.round() as i32);
+        self.status = match io::export_obj_sequence(&self.graph, &mut self.cooker, id, range, &dir, &base, |_| {}) {
+            Ok(n) => format!("Exported {n} frames ({}.{:04}.obj to {}.{:04}.obj) to {}", base, range.0, base, range.1, dir.display()),
+            Err(e) => format!("Sequence export failed: {e}"),
         };
     }
 
@@ -497,6 +516,10 @@ impl App {
                     if ui.button("Export OBJ...").clicked() {
                         ui.close_menu();
                         self.export(false);
+                    }
+                    if ui.button("Export OBJ sequence...").on_hover_text("One OBJ per frame of the frame range, with colours and one object per Voronoi piece").clicked() {
+                        ui.close_menu();
+                        self.export_sequence();
                     }
                     if ui.button("Export STL...").clicked() {
                         ui.close_menu();

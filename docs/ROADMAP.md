@@ -115,6 +115,23 @@ Turn 1-9 photos or sketches of an object into an editable network, one subnetwor
 
 ---
 
+## F11. Export for other 3D programs: colours, pieces and animation (M) - done
+
+Lets ProcForge effects (fractures, debris, impacts) leave the app for shading, simulation and
+rendering in Blender, Maya, Houdini or Unreal. Builds on `io::export_obj`, the timeline frame range
+and the `piece` attribute from Voronoi Fracture.
+
+- **Colours**: OBJ export writes a `.mtl` next to the `.obj`, with one material per polygon colour
+  (named `pf_rrggbb`, the same in every file).
+- **Pieces**: when the geometry has a `piece` attribute, each piece is its own OBJ object
+  (`o piece_N`), so it imports as a separate mesh ready for rigid bodies.
+- **Animation**: **File > Export OBJ sequence...** writes `<name>.<frame>.obj` for every frame of the
+  frame range plus one shared `<name>.mtl`. Also `--export-obj-seq <dir>` on the command line and the
+  `export_obj_sequence` MCP tool.
+- Later: Alembic (`.abc`) for one-file animation with changing topology.
+
+---
+
 ## Suggested order
 
 | # | Feature | Why here |
