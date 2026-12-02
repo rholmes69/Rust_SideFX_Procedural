@@ -239,6 +239,18 @@ HOW TO BUILD WELL:
   Scatter, for denser cracks where the points are). Each point gets piece and center (the piece's
   centre), so PointExpression can move whole pieces together, e.g. target P.y with
   $TY + 2 * exp(-(@center.x * @center.x + @center.z * @center.z)) lifts the pieces near the origin.
+- PointExpression is NOT VEX: it computes ONE number per point and writes it to target, which is
+  one component (P.x, P.y, P.z, N.x...) or a float attribute (pscale, or a new name like r).
+  Its expr is a plain parameter: set it with add_node/set_params params {{"expr": "..."}}, never
+  set_expression. There are no vectors: no vector(), normalize(), dot(), length(), {{x,y,z}}, no
+  @P + ... and no semicolons. Read the position as $TX $TY $TZ (or @P.x @P.y @P.z); $PT is the
+  point number, $NPT the count, $F the frame, $T seconds (24 fps); @name / @name.x read attributes.
+  Functions: sin cos tan asin acos atan atan2 sqrt abs exp log pow min max clamp lerp fit
+  smoothstep(e0, e1, x) floor ceil rand(x) noise(x[, y, z]).
+  To move points in 3D, chain three nodes (targets P.x, then P.z, then P.y). To reuse a value,
+  write it to an attribute first (target r, expr sqrt($TX*$TX + $TZ*$TZ)) and read @r later.
+  Motion over time: t = max($T - start, 0); ballistic height = $TY + v * t - 4.9 * t * t, with
+  max(..., ground) so it stops on the ground.
 - Curve makes a smooth path through points; Sweep moves a profile (input 2, or a circle of radius)
   along a path (input 1) for pipes, rails, handles; Revolve spins a profile curve in the XY plane
   (x = distance from the axis) around Y for vases, bottles, wheels.
@@ -297,6 +309,8 @@ set_color(target,color) set_key(target,name,frame,value) set_frame_range(start,e
 collapse_subnet(inputs,name) add_asset(name,inputs) clear frame undo redo chat. target may be "display" or "last".
 Node types (in:inputs, then params):
 {nodes}Merge parts, give the last node display true. Edit existing nodes with set_params; don't rebuild.
+PointExpression: one number per point into target (P.x, P.y, P.z or an attribute); no vectors or VEX;
+use $TX $TY $TZ $PT $F $T and @attr / @attr.x; set its expr with params, not set_expression.
 NETWORK:
 {scene}"##,
         nodes = node_reference_compact()
@@ -854,6 +868,24 @@ pub fn apply(g: &mut Graph, b: &mut Batch, c: &Command) -> Vec<LogLine> {
             let key = key.trim().to_string();
             let src = c.expr.clone().unwrap_or_default();
             let node_name = node_name(g, id);
+            // a text parameter (PointExpression's expr or target) is set directly, not as an expression
+            let kind = g.node(id).unwrap().kind.clone();
+            let is_text = serde_json::to_value(&kind).ok().and_then(|v| v.get(key_alias(&key)).map(|p| p.is_string())).unwrap_or(false);
+            if is_text && !src.trim().is_empty() {
+                let mut params = Map::new();
+                params.insert(key.clone(), Value::String(src.trim().to_string()));
+                return match apply_params(&kind, &params) {
+                    Ok((k, warnings)) => {
+                        g.node_mut(id).unwrap().kind = k;
+                        g.node_mut(id).unwrap().exprs.remove(&key);
+                        b.touched.push(id);
+                        let mut l = vec![ok(format!("set {node_name}/{key} = {}", src.trim()))];
+                        l.extend(warnings.into_iter().map(warn));
+                        l
+                    }
+                    Err(e) => vec![err(format!("set_expression: {e}"))],
+                };
+            }
             if src.trim().is_empty() {
                 g.node_mut(id).unwrap().exprs.remove(&key);
                 b.touched.push(id);
@@ -1362,6 +1394,28 @@ mod tests {
         assert_eq!(g.find_by_name("twist1").unwrap().exprs.len(), 1);
         apply(&mut g, &mut b, &c(r#"{"action":"set_expression","target":"twist1","name":"angle","expr":""}"#));
         assert!(g.find_by_name("twist1").unwrap().exprs.is_empty());
+    }
+
+    #[test]
+    fn set_expression_on_a_text_parameter_sets_the_text() {
+        // models often "fix" a PointExpression with set_expression name=expr
+        let mut g = crate::graph::Graph::default();
+        let mut b = Batch::default();
+        let c = |j: &str| -> Command { serde_json::from_str(j).unwrap() };
+        apply(&mut g, &mut b, &c(r#"{"action":"add_node","type":"Box","name":"box1"}"#));
+        let log = apply(&mut g, &mut b, &c(r#"{"action":"add_node","type":"PointExpression","name":"lift","inputs":["box1"],"params":{"target":"P.y","expr":"vector(1, 2, 3)"},"display":true}"#));
+        assert!(log.iter().all(|l| l.level == Level::Ok), "{log:?}");
+        let mut cook = crate::graph::Cooker::default();
+        let Err(e) = cook.cook(&g, g.display.unwrap()) else { panic!("vector code should fail") };
+        assert!(e.contains("not vectors"), "{e}");
+        let log = apply(&mut g, &mut b, &c(r#"{"action":"set_expression","target":"lift","name":"expr","expr":"$TY + 2"}"#));
+        assert_eq!(log[0].level, Level::Ok, "{log:?}");
+        let n = g.find_by_name("lift").unwrap();
+        assert!(n.exprs.is_empty());
+        assert!(serde_json::to_string(&n.kind).unwrap().contains(r#""expr":"$TY + 2""#));
+        let mut cook = crate::graph::Cooker::default();
+        let (mn, _) = cook.cook(&g, g.display.unwrap()).unwrap().bounds().unwrap();
+        assert!((mn.y - 2.0).abs() < 1e-4, "got {}", mn.y);
     }
 
     #[test]
